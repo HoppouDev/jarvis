@@ -1,0 +1,22 @@
+# poibox_jarvis
+
+Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
+(Chat Completions wire, `reqwest` + `rustls`).
+
+- `question(text)` returns the question when a finished sentence starts with
+  "Jarvis" (case-insensitive, leading punctuation ignored, not "Jarvisfoo").
+- `Jarvis::new()` runs one worker thread with a current-thread tokio runtime and
+  keeps the last `HISTORY_TURNS` exchanges. `ask(settings, question, reply)`
+  snapshots `Settings` (base URL, model, nitro, key) per question; `reply` runs
+  on the worker with the answer or error. Requests time out after 60 s.
+- `PREAMBLE` asks for extremely brief, plain spoken answers: replies are spoken
+  and shown in a 144-character chatbox.
+- Model parameters come from the base URL's `/models` listing (`models()`, also
+  used for the app's searchable dropdown): `max_output_tokens` caps
+  `max_tokens` at 8192 at most, leaving room for reasoning. No sampling
+  parameters are sent; some models (Claude Haiku 5.5) reject non-default values.
+- Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
+  `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
+- The API key is never in `config.toml`: `save_key`/`load_key` use
+  `<config dir>/poibox/jarvis.key`, created with mode 0600; an empty key deletes
+  it. Never log the key.
