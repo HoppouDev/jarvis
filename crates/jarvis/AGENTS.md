@@ -28,6 +28,14 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   inside IPv6 included), redirects are followed manually and rechecked, 10 s
   timeout, 2 MiB read, text trimmed to 6000 characters. DNS rebinding between
   check and request is a noted shortcut.
+- `osc_tools` offers `osc_query` (an OSCQuery node as `path type = value`
+  lines, via `Chatbox::query`) and `osc_send` (`Chatbox::send`, which types
+  avatar parameters from their OSCQuery declaration). `Jarvis::new` takes the
+  app's `Chatbox`, so there is one VRChat OSC connection.
+- `plain()` runs on every final reply: markdown links keep their label,
+  citations (`[1]`), bare URLs, markdown symbols, list markers and emoji go,
+  and lines join into one paragraph. Prompting alone does not stop search
+  plugins adding them.
 - Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
   `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
 - The API key is never in `config.toml`: `save_key`/`load_key` use

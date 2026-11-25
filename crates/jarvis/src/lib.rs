@@ -1,13 +1,15 @@
 //! Jarvis: a spoken assistant on any OpenAI-compatible chat API, through rig.
 //! A finished sentence that starts with "Jarvis" is a question for it.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+
+use poibox_osc::{Chatbox, Value};
 use std::time::Duration;
 
 use anyhow::Context;
 
 mod fetch;
-use rig_core::completion::message::{AssistantContent, ToolName, ToolResultContent};
+use rig_core::completion::message::{AssistantContent, ToolCall, ToolName, ToolResultContent};
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
 
@@ -35,6 +37,8 @@ pub struct Settings {
 	pub web_search: bool,
 	/// Offer the page fetch tool, for APIs and models that support tool calls.
 	pub fetch_pages: bool,
+	/// Offer tools that read and set VRChat avatar parameters and other OSC values.
+	pub osc_tools: bool,
 	pub key: String,
 }
 
@@ -124,7 +128,8 @@ pub struct Jarvis {
 }
 
 impl Jarvis {
-	pub fn new() -> Self {
+	/// `osc` is the app's VRChat OSC connection, used by the avatar and OSC tools.
+	pub fn new(osc: Option<Arc<Chatbox>>) -> Self {
 		let (tx, rx) = mpsc::channel::<(Settings, String, Reply)>();
 		std::thread::spawn(move || {
 			let runtime = match runtime() {
@@ -149,7 +154,7 @@ impl Jarvis {
 						limits = Some((key.0, key.1, max_output));
 					}
 					let max_output = limits.as_ref().and_then(|(_, _, max)| *max);
-					ask(&settings, &history, &question, max_output).await
+					ask(&settings, osc.as_deref(), &history, &question, max_output).await
 				});
 				if let Ok(text) = &answer {
 					history.push(Message::user(question));
@@ -166,12 +171,6 @@ impl Jarvis {
 	/// Asks `question`; `reply` runs on Jarvis's thread with the answer or error.
 	pub fn ask(&self, settings: Settings, question: &str, reply: Reply) {
 		let _ = self.tx.send((settings, question.to_owned(), reply));
-	}
-}
-
-impl Default for Jarvis {
-	fn default() -> Self {
-		Self::new()
 	}
 }
 
@@ -193,9 +192,169 @@ fn fetch_tool() -> ToolDefinition {
 }
 
 const FETCH_TOOL: &str = "fetch_page";
+const OSC_QUERY_TOOL: &str = "osc_query";
+const OSC_SEND_TOOL: &str = "osc_send";
+
+fn osc_tools() -> [ToolDefinition; 2] {
+	let name = |name| ToolName::new(name).expect("non-empty tool name");
+	[
+		ToolDefinition::new(
+			name(OSC_QUERY_TOOL),
+			"Read values from VRChat over OSCQuery as `path type = value` lines, such as \
+			 the user's avatar parameters (path /avatar/parameters). Use it to learn a \
+			 parameter's exact name, type and current value before changing it.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {"path": {"type": "string", "description": "OSCQuery path, such as /avatar/parameters"}},
+				"required": ["path"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(OSC_SEND_TOOL),
+			"Send one OSC message to VRChat, such as setting an avatar parameter at \
+			 /avatar/parameters/<Name>. The value is converted to the parameter's declared \
+			 type. Only change what the user asked for.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {
+					"address": {"type": "string", "description": "OSC address starting with /"},
+					"value": {"type": ["boolean", "number", "string"]}
+				},
+				"required": ["address", "value"],
+				"additionalProperties": false
+			}),
+		),
+	]
+}
+
+/// Runs one tool call; every outcome, errors included, is text for the model.
+async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
+	let arguments = &call.function.arguments;
+	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
+	match (call.function.name.as_str(), osc) {
+		(FETCH_TOOL, _) => match text("url") {
+			Some(url) => {
+				tracing::info!(url = %url, "Jarvis is reading a page");
+				fetch::page_text(url)
+					.await
+					.unwrap_or_else(|error| format!("Could not read the page: {error:#}"))
+			}
+			None => "Missing url.".to_owned(),
+		},
+		(OSC_QUERY_TOOL, Some(osc)) => osc
+			.query(text("path").unwrap_or("/avatar/parameters"))
+			.await
+			.unwrap_or_else(|error| format!("Could not read: {error}")),
+		(OSC_SEND_TOOL, Some(osc)) => {
+			let value = match arguments.get("value") {
+				Some(serde_json::Value::Bool(b)) => Value::Bool(*b),
+				Some(serde_json::Value::Number(n)) => match n.as_i64() {
+					Some(i) => Value::Int(i32::try_from(i).unwrap_or(i32::MAX)),
+					None => Value::Float(n.as_f64().unwrap_or_default() as f32),
+				},
+				Some(serde_json::Value::String(s)) => Value::Text(s.clone()),
+				_ => return "Missing or unsupported value.".to_owned(),
+			};
+			let Some(address) = text("address") else {
+				return "Missing address.".to_owned();
+			};
+			tracing::info!(address, ?value, "Jarvis is sending OSC");
+			match osc.send(address, value).await {
+				Ok(()) => format!("Sent to {address}."),
+				Err(error) => format!("Could not send: {error}"),
+			}
+		}
+		_ => "Unknown tool.".to_owned(),
+	}
+}
+
+/// Replies are spoken and shown in a chatbox: plain sentences only, whatever the
+/// model or a search plugin adds. Drops markdown, links, citations and emoji.
+fn plain(text: &str) -> String {
+	let mut out = String::new();
+	let mut rest = text;
+	while let Some(c) = rest.chars().next() {
+		// Markdown link: keep the label, drop the target. Citation: drop it.
+		if c == '['
+			&& let Some(close) = rest.find(']')
+		{
+			let (label, after) = (&rest[1..close], &rest[close + 1..]);
+			if after.starts_with('(')
+				&& !label.contains('\n')
+				&& let Some(end) = after.find(')')
+			{
+				out.push_str(label);
+				rest = &after[end + 1..];
+				continue;
+			}
+			// Citation markers such as [1] or [1, 2].
+			if !label.is_empty()
+				&& label
+					.chars()
+					.all(|c| c.is_ascii_digit() || c == ',' || c == ' ')
+			{
+				rest = after;
+				continue;
+			}
+		}
+		// Bare links.
+		if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("www.") {
+			let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+			rest = &rest[end..];
+			continue;
+		}
+		let is_emoji = matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D);
+		if !is_emoji && !matches!(c, '*' | '_' | '`' | '#' | '>' | '~' | '|' | '【' | '】') {
+			out.push(c);
+		}
+		rest = &rest[c.len_utf8()..];
+	}
+	// Lines become one paragraph; list bullets and numbering go.
+	let lines = out.lines().map(|line| {
+		let line = line.trim().trim_start_matches(['-', '•', '+']).trim_start();
+		let digits = line.chars().take_while(char::is_ascii_digit).count();
+		match line[digits..].strip_prefix(['.', ')']) {
+			Some(rest) if digits > 0 => rest.trim_start(),
+			_ => line,
+		}
+	});
+	let joined = lines
+		.filter(|line| !line.is_empty())
+		.collect::<Vec<_>>()
+		.join(" ");
+	joined
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
+		.replace(" .", ".")
+		.replace(" ,", ",")
+		.replace("()", "")
+		.trim()
+		.to_owned()
+}
+
+#[test]
+fn replies_become_plain_sentences() {
+	assert_eq!(
+		plain(
+			"**Paris** is the capital [1][2]. See [Wikipedia](https://en.wikipedia.org/wiki/Paris) 🇫🇷"
+		),
+		"Paris is the capital. See Wikipedia"
+	);
+	assert_eq!(
+		plain("It is sunny.\n\n- High of 20°C\n- Low of 12°C"),
+		"It is sunny. High of 20°C Low of 12°C"
+	);
+	assert_eq!(plain("1. First\n2) Second"), "First Second");
+	assert_eq!(plain("Visit https://example.com today."), "Visit today.");
+	assert_eq!(plain("Done ✅ — enjoy! 😊"), "Done — enjoy!");
+	assert_eq!(plain("Plain answer."), "Plain answer.");
+}
 
 async fn ask(
 	settings: &Settings,
+	osc: Option<&Chatbox>,
 	history: &[Message],
 	question: &str,
 	max_output: Option<u32>,
@@ -219,6 +378,9 @@ async fn ask(
 		if settings.fetch_pages {
 			request = request.tool(fetch_tool());
 		}
+		if settings.osc_tools && osc.is_some() {
+			request = request.tools(osc_tools());
+		}
 		if settings.searches_web() {
 			// OpenRouter uses the model's native search where it has one (Claude decides
 			// when to search), otherwise its own; a few results keep replies quick.
@@ -238,25 +400,14 @@ async fn ask(
 			})
 			.collect();
 		if calls.is_empty() {
-			let text = response.text().trim().to_owned();
+			let text = plain(&response.text());
 			anyhow::ensure!(!text.is_empty(), "Jarvis returned no answer");
 			return Ok(text);
 		}
 		let mut results = Vec::new();
 		for call in &calls {
-			// Failures go back to the model as text, so it can answer without the page.
-			let text = match (
-				call.function.name.as_str(),
-				call.function.arguments.get("url"),
-			) {
-				(FETCH_TOOL, Some(serde_json::Value::String(url))) => {
-					tracing::info!(url = %url, "Jarvis is reading a page");
-					fetch::page_text(url)
-						.await
-						.unwrap_or_else(|error| format!("Could not read the page: {error:#}"))
-				}
-				_ => "Unknown tool or missing url.".to_owned(),
-			};
+			// Failures go back to the model as text, so it can answer without them.
+			let text = run_tool(call, osc).await;
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
 		turns.push(Message::from(response.choice.clone()));
@@ -358,7 +509,7 @@ fn asking_without_a_key_explains_what_is_missing() {
 	};
 	let error = runtime()
 		.unwrap()
-		.block_on(ask(&settings, &[], "hello", None))
+		.block_on(ask(&settings, None, &[], "hello", None))
 		.unwrap_err();
 	assert!(error.to_string().contains("API key"), "{error}");
 }
@@ -437,7 +588,7 @@ fn reads_pages_through_the_tool_and_refuses_local_ones() {
 	};
 	let reply = runtime()
 		.unwrap()
-		.block_on(ask(&settings, &[], "What's on my router page?", None))
+		.block_on(ask(&settings, None, &[], "What's on my router page?", None))
 		.unwrap();
 	assert_eq!(reply, "I can't read that page.");
 	let bodies = server.join().unwrap();
@@ -466,11 +617,12 @@ fn sends_the_web_plugin_only_to_openrouter() {
 			nitro: true,
 			web_search: true,
 			fetch_pages: false,
+			osc_tools: false,
 			key: "test-key".into(),
 		};
 		let answer = runtime()
 			.unwrap()
-			.block_on(ask(&settings, &[], "Capital of France?", Some(4096)))
+			.block_on(ask(&settings, None, &[], "Capital of France?", Some(4096)))
 			.unwrap();
 		let body: serde_json::Value = serde_json::from_str(&server.join().unwrap()[0]).unwrap();
 		assert_eq!(answer, "Paris.");
