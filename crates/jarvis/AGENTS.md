@@ -23,7 +23,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 - `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
   model calls: tool calls are answered with `fetch::page_text` (errors go back
   as text) until the model replies. Only the final question/answer joins the
-  history. Each tool call is cut off after 20 s. `fetch.rs` is a trust boundary:
+  history. Each tool call is cut off after 20 s. The last round sends
+  `tool_choice: none` (tool definitions kept: Anthropic rejects tool history
+  without them), so the model always answers. `osc_send` waits 800 ms and
+  reports the value VRChat then holds, because an immediate re-check can still
+  show the old value and led the model to loop. `fetch.rs` is a trust boundary:
   http(s) only, every address the host resolves to must be public (no loopback,
   private, link-local or CGNAT, IPv4 inside IPv6 included), redirects are
   followed manually and rechecked, 10 s timeout, 2 MiB read, text trimmed to

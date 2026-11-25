@@ -9,7 +9,9 @@ use std::time::Duration;
 use anyhow::Context;
 
 mod fetch;
-use rig_core::completion::message::{AssistantContent, ToolCall, ToolName, ToolResultContent};
+use rig_core::completion::message::{
+	AssistantContent, ToolCall, ToolChoice, ToolName, ToolResultContent,
+};
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
 
@@ -175,7 +177,7 @@ impl Jarvis {
 }
 
 /// Model rounds per question: answers, or tool calls followed by an answer.
-const MAX_ROUNDS: usize = 4;
+const MAX_ROUNDS: usize = 6;
 
 fn fetch_tool() -> ToolDefinition {
 	ToolDefinition::new(
@@ -214,7 +216,8 @@ fn osc_tools() -> [ToolDefinition; 2] {
 			name(OSC_SEND_TOOL),
 			"Send one OSC message to VRChat, such as setting an avatar parameter at \
 			 /avatar/parameters/<Name>. The value is converted to the parameter's declared \
-			 type. Only change what the user asked for.",
+			 type. The result reports the value VRChat holds afterwards, so there is no need \
+			 to check again. Only change what the user asked for.",
 			serde_json::json!({
 				"type": "object",
 				"properties": {
@@ -261,7 +264,15 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 			};
 			tracing::info!(address, ?value, "Jarvis is sending OSC");
 			match osc.send(address, value).await {
-				Ok(()) => format!("Sent to {address}."),
+				Ok(()) => {
+					// VRChat updates OSCQuery a moment later; reporting the new value saves
+					// the model a check that could still show the old one.
+					tokio::time::sleep(Duration::from_millis(800)).await;
+					match osc.query(address).await {
+						Ok(now) => format!("Sent. VRChat now reports: {now}"),
+						Err(_) => format!("Sent to {address}."),
+					}
+				}
 				Err(error) => format!("Could not send: {error}"),
 			}
 		}
@@ -369,7 +380,10 @@ async fn ask(
 	let model = settings.client().chat(settings.model_id());
 	// This question's turns: the question, then any tool calls and their results.
 	let mut turns = vec![Message::user(question)];
-	for _ in 0..MAX_ROUNDS {
+	for round in 1..=MAX_ROUNDS {
+		// The last round forbids tool calls, so the model has to answer with what it has.
+		// The definitions stay: Anthropic rejects tool history without them.
+		let last = round == MAX_ROUNDS;
 		let (prompt, earlier) = turns.split_last().expect("the question is always there");
 		let mut request = CompletionRequest::new(prompt.clone())
 			.messages(history.iter().chain(earlier).cloned())
@@ -380,6 +394,9 @@ async fn ask(
 		}
 		if settings.osc_tools && osc.is_some() {
 			request = request.tools(osc_tools());
+		}
+		if last {
+			request = request.tool_choice(ToolChoice::None);
 		}
 		if settings.searches_web() {
 			// OpenRouter uses the model's native search where it has one (Claude decides
@@ -638,4 +655,34 @@ fn sends_the_web_plugin_only_to_openrouter() {
 		assert!(body.get("temperature").is_none(), "{body}");
 		assert_eq!(body.get("plugins").is_some(), expect_plugin, "{body}");
 	}
+}
+
+#[test]
+fn the_last_round_forbids_tool_calls_so_the_model_answers() {
+	let call = serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
+		"id": "call", "type": "function",
+		"function": {"name": FETCH_TOOL, "arguments": "{\"url\":\"http://127.0.0.1/\"}"}
+	}]});
+	let mut replies = vec![call; MAX_ROUNDS - 1];
+	replies.push(answer("Done."));
+	let (url, server) = fake_chat_server(replies);
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		fetch_pages: true,
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let reply = runtime()
+		.unwrap()
+		.block_on(ask(&settings, None, &[], "Go.", None))
+		.unwrap();
+	assert_eq!(reply, "Done.");
+	let bodies = server.join().unwrap();
+	assert_eq!(bodies.len(), MAX_ROUNDS);
+	let body = |i: usize| serde_json::from_str::<serde_json::Value>(&bodies[i]).unwrap();
+	assert!(body(0)["tool_choice"].is_null() || body(0)["tool_choice"] == "auto");
+	let last = body(MAX_ROUNDS - 1);
+	assert_eq!(last["tool_choice"], "none", "{last}");
+	assert!(last["tools"].is_array(), "{last}");
 }
