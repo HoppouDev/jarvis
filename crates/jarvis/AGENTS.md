@@ -46,10 +46,12 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   the model decides, and `PREAMBLE` limits searching to current information.
   `offers_web_search_and_cache_marker_only_to_openrouter` checks the request
   body against a local fake server (no key or network).
-- `current_time` is always offered (chrono local time, weekday and UTC
-  offset). It is a tool, not a preamble line, because a preamble that changes
-  every minute would defeat the prompt cache. Every request therefore needs a
-  model with tool calls.
+- `current_time` is always offered: local time with its UTC offset, UTC, and
+  the time at an optional `utc_offset` (`parse_offset` takes `+5`, `-08:00`,
+  `UTC+5:30`, `-0330`; no zone names, which would need a tz database). It is
+  a tool, not a preamble line, because a preamble that changes every minute
+  would defeat the prompt cache. Every request therefore needs a model with
+  tool calls.
 - `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
   model calls: tool calls are answered with `fetch::page_text` (errors go back
   as text) until the model replies. Only the final question/answer joins the
