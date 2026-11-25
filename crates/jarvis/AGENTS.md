@@ -28,7 +28,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `additional_params`. Anthropic only caches prefixes above its minimum
   length, so short conversations may not hit the cache.
 - `PREAMBLE` asks for extremely brief, plain spoken answers: replies are spoken
-  and shown in a 144-character chatbox.
+  and shown in a 144-character chatbox. History keeps only questions and
+  answers, not the searches behind them, so it tells the model to trust
+  earlier answers (live, it otherwise appended "my earlier answer wasn't
+  verified"). It also forbids naming sources unless asked; asked, it can only
+  say it searched, since the results aren't kept.
 - Model parameters come from the base URL's `/models` listing (`models()`, also
   used for the app's searchable dropdown): `max_output_tokens` caps
   `max_tokens` at 8192 at most, leaving room for reasoning. No sampling
