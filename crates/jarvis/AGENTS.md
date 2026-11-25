@@ -15,6 +15,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   used for the app's searchable dropdown): `max_output_tokens` caps
   `max_tokens` at 8192 at most, leaving room for reasoning. No sampling
   parameters are sent; some models (Claude Haiku 5.5) reject non-default values.
+- `web_search` adds OpenRouter's `plugins: [{"id": "web", "max_results": 3}]`
+  through rig's `additional_params`, only when `is_openrouter(base_url)`: other
+  APIs may reject it. OpenRouter uses a model's native search where it exists,
+  so Claude decides when to search. `sends_the_web_plugin_only_to_openrouter`
+  checks the request body against a local fake server (no key or network).
 - Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
   `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
 - The API key is never in `config.toml`: `save_key`/`load_key` use

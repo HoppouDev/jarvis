@@ -13,6 +13,7 @@ pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 /// Replies are spoken aloud and shown in a 144-character chatbox, so they must be tiny.
 const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech app. \
+	You can search the web for current facts when a question needs them. \
 	Be extremely brief: answer in one short sentence, ideally under 15 words, never more \
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
 	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs.";
@@ -27,6 +28,8 @@ pub struct Settings {
 	pub model: String,
 	/// OpenRouter's throughput-first provider routing: the `:nitro` model suffix.
 	pub nitro: bool,
+	/// OpenRouter's web search plugin; ignored for other base URLs, which may reject it.
+	pub web_search: bool,
 	pub key: String,
 }
 
@@ -39,11 +42,21 @@ impl Settings {
 		}
 	}
 
+	/// Whether requests carry OpenRouter's web plugin.
+	pub fn searches_web(&self) -> bool {
+		self.web_search && is_openrouter(&self.base_url)
+	}
+
 	fn client(&self) -> OpenAI {
 		OpenAIConfig::new(self.key.clone())
 			.with_base_url(self.base_url.trim_end_matches('/'))
 			.client()
 	}
+}
+
+/// Whether `base_url` is OpenRouter, whose extensions other APIs don't accept.
+pub fn is_openrouter(base_url: &str) -> bool {
+	base_url.contains("openrouter.ai")
 }
 
 /// A model the API lists, with the limits it reports.
@@ -170,10 +183,17 @@ async fn ask(
 	// Room for any reasoning before the short reply, within what the model allows.
 	// No sampling parameters: some models (Claude Haiku 5.5) reject non-default values.
 	let max_tokens = max_output.map_or(8192, |max| max.min(8192));
-	let request = CompletionRequest::new(question)
+	let mut request = CompletionRequest::new(question)
 		.messages(history.iter().cloned())
 		.preamble(PREAMBLE)
 		.max_tokens(u64::from(max_tokens));
+	if settings.searches_web() {
+		// OpenRouter uses the model's native search where it has one (Claude decides
+		// when to search), otherwise its own; a few results keep replies quick.
+		request = request.additional_params(serde_json::json!({
+			"plugins": [{"id": "web", "max_results": 3}]
+		}));
+	}
 	let response = tokio::time::timeout(
 		Duration::from_secs(60),
 		settings.client().chat(settings.model_id()).call(request),
@@ -281,4 +301,78 @@ fn asking_without_a_key_explains_what_is_missing() {
 		.block_on(ask(&settings, &[], "hello", None))
 		.unwrap_err();
 	assert!(error.to_string().contains("API key"), "{error}");
+}
+
+/// Answers one HTTP request with a canned chat completion and returns its body.
+#[cfg(test)]
+fn fake_chat_server(answer: &'static str) -> (String, std::thread::JoinHandle<String>) {
+	use std::io::{BufRead, BufReader, Read, Write};
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let url = format!("http://{}/v1", listener.local_addr().unwrap());
+	let server = std::thread::spawn(move || {
+		let (stream, _) = listener.accept().unwrap();
+		let mut reader = BufReader::new(stream);
+		let mut length = 0;
+		loop {
+			let mut line = String::new();
+			reader.read_line(&mut line).unwrap();
+			if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+				length = value.trim().parse().unwrap();
+			}
+			if line == "\r\n" {
+				break;
+			}
+		}
+		let mut body = vec![0; length];
+		reader.read_exact(&mut body).unwrap();
+		let reply = serde_json::json!({
+			"id": "test", "object": "chat.completion", "created": 0, "model": "test",
+			"choices": [{"index": 0, "finish_reason": "stop",
+				"message": {"role": "assistant", "content": answer}}],
+			"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+		})
+		.to_string();
+		write!(
+			reader.get_mut(),
+			"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+			reply.len()
+		)
+		.unwrap();
+		String::from_utf8(body).unwrap()
+	});
+	(url, server)
+}
+
+#[test]
+fn sends_the_web_plugin_only_to_openrouter() {
+	for (openrouter, expect_plugin) in [(true, true), (false, false)] {
+		let (url, server) = fake_chat_server("Paris.");
+		let settings = Settings {
+			// The fake server stands in for OpenRouter when the URL names it.
+			base_url: if openrouter {
+				format!("{url}?openrouter.ai")
+			} else {
+				url
+			},
+			model: DEFAULT_MODEL.into(),
+			nitro: true,
+			web_search: true,
+			key: "test-key".into(),
+		};
+		let answer = runtime()
+			.unwrap()
+			.block_on(ask(&settings, &[], "Capital of France?", Some(4096)))
+			.unwrap();
+		let body: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+		assert_eq!(answer, "Paris.");
+		assert_eq!(body["model"], "anthropic/claude-haiku-5.5:nitro");
+		assert_eq!(
+			body["max_tokens"]
+				.as_u64()
+				.or(body["max_completion_tokens"].as_u64()),
+			Some(4096)
+		);
+		assert!(body.get("temperature").is_none(), "{body}");
+		assert_eq!(body.get("plugins").is_some(), expect_plugin, "{body}");
+	}
 }
