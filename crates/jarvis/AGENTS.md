@@ -40,9 +40,9 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
   `osc_send`; changing tracking control can disable head, hand or foot tracking.
   Avatar features such as `VF107_Accessories/Pentagram/Enabled` stay usable.
-- `osc_send`'s description carries the user's GoGoLoco flight recipe: fly is
-  `Go/Mirror` true then `Go/Float` 1; land is `Go/Float` 0 then `Go/Mirror`
-  false.
+- No GoGoLoco flight recipe: `Go/Mirror` true plus `Go/Float` 1 was accepted
+  and held by VRChat but did not fly (tested live). VRChat accepting a value is
+  not proof of an effect, so `osc_send` tells the model to report what it set.
 - `plain()` runs on every final reply: markdown links keep their label,
   citations (`[1]`), bare URLs, markdown symbols, list markers and emoji go,
   and lines join into one paragraph. Prompting alone does not stop search

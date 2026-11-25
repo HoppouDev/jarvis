@@ -217,9 +217,9 @@ fn osc_tools() -> [ToolDefinition; 2] {
 			"Send one OSC message to VRChat, such as setting an avatar parameter at \
 			 /avatar/parameters/<Name>. The value is converted to the parameter's declared \
 			 type. The result reports the value VRChat holds afterwards, so there is no need \
-			 to check again. Only change what the user asked for. To fly with GoGoLoco: send \
-			 true to /avatar/parameters/Go/Mirror, then 1 to /avatar/parameters/Go/Float. To \
-			 land: 0 to /avatar/parameters/Go/Float, then false to /avatar/parameters/Go/Mirror.",
+			 to check again. Only change what the user asked for. An accepted value does not \
+			 prove the avatar visibly changed, so say which parameter you set, never that the \
+			 effect happened.",
 			serde_json::json!({
 				"type": "object",
 				"properties": {
