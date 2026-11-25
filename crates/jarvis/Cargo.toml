@@ -7,6 +7,7 @@ license-file.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 dirs.workspace = true
 poibox_osc.workspace = true
 reqwest.workspace = true

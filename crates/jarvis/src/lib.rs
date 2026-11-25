@@ -244,6 +244,29 @@ fn fetch_tool() -> ToolDefinition {
 }
 
 const FETCH_TOOL: &str = "fetch_page";
+const TIME_TOOL: &str = "current_time";
+
+/// A tool rather than a preamble line: a changing preamble would defeat the prompt cache.
+fn time_tool() -> ToolDefinition {
+	ToolDefinition::new(
+		ToolName::new(TIME_TOOL).expect("non-empty tool name"),
+		"The user's current local date, time, weekday and UTC offset. Use it for any \
+		 question about today's date or the time instead of guessing.",
+		serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
+	)
+}
+
+fn local_time() -> String {
+	chrono::Local::now()
+		.format("%A %-d %B %Y, %H:%M:%S (UTC%:z)")
+		.to_string()
+}
+
+#[test]
+fn local_time_names_the_weekday_and_offset() {
+	let text = local_time();
+	assert!(text.contains("(UTC") && text.contains(", "), "{text}");
+}
 const OSC_QUERY_TOOL: &str = "osc_query";
 const OSC_SEND_TOOL: &str = "osc_send";
 
@@ -288,6 +311,7 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 	let arguments = &call.function.arguments;
 	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
 	match (call.function.name.as_str(), osc) {
+		(TIME_TOOL, _) => local_time(),
 		(FETCH_TOOL, _) => match text("url") {
 			Some(url) => {
 				tracing::info!(url = %url, "Jarvis is reading a page");
@@ -492,6 +516,7 @@ async fn ask(
 			.messages(history.iter().chain(earlier).cloned())
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
+		request = request.tool(time_tool());
 		if settings.fetch_pages {
 			request = request.tool(fetch_tool());
 		}
@@ -741,7 +766,14 @@ fn reads_pages_through_the_tool_and_refuses_local_ones() {
 	assert_eq!(reply, "I can't read that page.");
 	let bodies = server.join().unwrap();
 	let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
-	assert_eq!(first["tools"][0]["function"]["name"], FETCH_TOOL, "{first}");
+	let names: Vec<_> = first["tools"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|tool| tool["function"]["name"].clone())
+		.collect();
+	assert!(names.contains(&FETCH_TOOL.into()), "{first}");
+	assert!(names.contains(&TIME_TOOL.into()), "{first}");
 	// The refusal went back as the tool result, after the assistant's call.
 	let second = &bodies[1];
 	assert!(
