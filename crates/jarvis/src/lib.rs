@@ -5,7 +5,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Context;
-use rig_core::completion::{CompletionRequest, Message};
+
+mod fetch;
+use rig_core::completion::message::{AssistantContent, ToolName, ToolResultContent};
+use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -30,6 +33,8 @@ pub struct Settings {
 	pub nitro: bool,
 	/// OpenRouter's web search plugin; ignored for other base URLs, which may reject it.
 	pub web_search: bool,
+	/// Offer the page fetch tool, for APIs and models that support tool calls.
+	pub fetch_pages: bool,
 	pub key: String,
 }
 
@@ -170,6 +175,25 @@ impl Default for Jarvis {
 	}
 }
 
+/// Model rounds per question: answers, or tool calls followed by an answer.
+const MAX_ROUNDS: usize = 4;
+
+fn fetch_tool() -> ToolDefinition {
+	ToolDefinition::new(
+		ToolName::new(FETCH_TOOL).expect("non-empty tool name"),
+		"Read the text of a public web page when a question needs its contents. \
+		 Only http(s) pages on the public internet; text is trimmed.",
+		serde_json::json!({
+			"type": "object",
+			"properties": {"url": {"type": "string", "description": "Full http(s) URL"}},
+			"required": ["url"],
+			"additionalProperties": false
+		}),
+	)
+}
+
+const FETCH_TOOL: &str = "fetch_page";
+
 async fn ask(
 	settings: &Settings,
 	history: &[Message],
@@ -178,31 +202,67 @@ async fn ask(
 ) -> anyhow::Result<String> {
 	anyhow::ensure!(
 		!settings.key.is_empty(),
-		"Add an API key in Output → Jarvis"
+		"Add an API key on the Jarvis page"
 	);
 	// Room for any reasoning before the short reply, within what the model allows.
 	// No sampling parameters: some models (Claude Haiku 5.5) reject non-default values.
 	let max_tokens = max_output.map_or(8192, |max| max.min(8192));
-	let mut request = CompletionRequest::new(question)
-		.messages(history.iter().cloned())
-		.preamble(PREAMBLE)
-		.max_tokens(u64::from(max_tokens));
-	if settings.searches_web() {
-		// OpenRouter uses the model's native search where it has one (Claude decides
-		// when to search), otherwise its own; a few results keep replies quick.
-		request = request.additional_params(serde_json::json!({
-			"plugins": [{"id": "web", "max_results": 3}]
-		}));
+	let model = settings.client().chat(settings.model_id());
+	// This question's turns: the question, then any tool calls and their results.
+	let mut turns = vec![Message::user(question)];
+	for _ in 0..MAX_ROUNDS {
+		let (prompt, earlier) = turns.split_last().expect("the question is always there");
+		let mut request = CompletionRequest::new(prompt.clone())
+			.messages(history.iter().chain(earlier).cloned())
+			.preamble(PREAMBLE)
+			.max_tokens(u64::from(max_tokens));
+		if settings.fetch_pages {
+			request = request.tool(fetch_tool());
+		}
+		if settings.searches_web() {
+			// OpenRouter uses the model's native search where it has one (Claude decides
+			// when to search), otherwise its own; a few results keep replies quick.
+			request = request.additional_params(serde_json::json!({
+				"plugins": [{"id": "web", "max_results": 3}]
+			}));
+		}
+		let response = tokio::time::timeout(Duration::from_secs(60), model.call(request))
+			.await
+			.context("Jarvis timed out")??;
+		let calls: Vec<_> = response
+			.choice
+			.iter()
+			.filter_map(|content| match content {
+				AssistantContent::ToolCall(call) => Some(call.clone()),
+				_ => None,
+			})
+			.collect();
+		if calls.is_empty() {
+			let text = response.text().trim().to_owned();
+			anyhow::ensure!(!text.is_empty(), "Jarvis returned no answer");
+			return Ok(text);
+		}
+		let mut results = Vec::new();
+		for call in &calls {
+			// Failures go back to the model as text, so it can answer without the page.
+			let text = match (
+				call.function.name.as_str(),
+				call.function.arguments.get("url"),
+			) {
+				(FETCH_TOOL, Some(serde_json::Value::String(url))) => {
+					tracing::info!(url = %url, "Jarvis is reading a page");
+					fetch::page_text(url)
+						.await
+						.unwrap_or_else(|error| format!("Could not read the page: {error:#}"))
+				}
+				_ => "Unknown tool or missing url.".to_owned(),
+			};
+			results.push(call.result(vec![ToolResultContent::text(text)]));
+		}
+		turns.push(Message::from(response.choice.clone()));
+		turns.push(Message::tool_results(results));
 	}
-	let response = tokio::time::timeout(
-		Duration::from_secs(60),
-		settings.client().chat(settings.model_id()).call(request),
-	)
-	.await
-	.context("Jarvis timed out")??;
-	let text = response.text().trim().to_owned();
-	anyhow::ensure!(!text.is_empty(), "Jarvis returned no answer");
-	Ok(text)
+	anyhow::bail!("Jarvis kept using tools without answering")
 }
 
 /// The API key lives apart from `config.toml`, readable only by this user.
@@ -303,50 +363,98 @@ fn asking_without_a_key_explains_what_is_missing() {
 	assert!(error.to_string().contains("API key"), "{error}");
 }
 
-/// Answers one HTTP request with a canned chat completion and returns its body.
+/// Answers one HTTP request per canned assistant `message`, in order, and returns
+/// the request bodies.
 #[cfg(test)]
-fn fake_chat_server(answer: &'static str) -> (String, std::thread::JoinHandle<String>) {
+fn fake_chat_server(
+	messages: Vec<serde_json::Value>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
 	use std::io::{BufRead, BufReader, Read, Write};
 	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 	let url = format!("http://{}/v1", listener.local_addr().unwrap());
 	let server = std::thread::spawn(move || {
-		let (stream, _) = listener.accept().unwrap();
-		let mut reader = BufReader::new(stream);
-		let mut length = 0;
-		loop {
-			let mut line = String::new();
-			reader.read_line(&mut line).unwrap();
-			if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-				length = value.trim().parse().unwrap();
+		let mut bodies = Vec::new();
+		for message in messages {
+			let (stream, _) = listener.accept().unwrap();
+			let mut reader = BufReader::new(stream);
+			let mut length = 0;
+			loop {
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+					length = value.trim().parse().unwrap();
+				}
+				if line == "\r\n" {
+					break;
+				}
 			}
-			if line == "\r\n" {
-				break;
-			}
+			let mut body = vec![0; length];
+			reader.read_exact(&mut body).unwrap();
+			let finish = if message.get("tool_calls").is_some() {
+				"tool_calls"
+			} else {
+				"stop"
+			};
+			let reply = serde_json::json!({
+				"id": "test", "object": "chat.completion", "created": 0, "model": "test",
+				"choices": [{"index": 0, "finish_reason": finish, "message": message}],
+				"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+			})
+			.to_string();
+			write!(
+				reader.get_mut(),
+				"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+				reply.len()
+			)
+			.unwrap();
+			bodies.push(String::from_utf8(body).unwrap());
 		}
-		let mut body = vec![0; length];
-		reader.read_exact(&mut body).unwrap();
-		let reply = serde_json::json!({
-			"id": "test", "object": "chat.completion", "created": 0, "model": "test",
-			"choices": [{"index": 0, "finish_reason": "stop",
-				"message": {"role": "assistant", "content": answer}}],
-			"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-		})
-		.to_string();
-		write!(
-			reader.get_mut(),
-			"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-			reply.len()
-		)
-		.unwrap();
-		String::from_utf8(body).unwrap()
+		bodies
 	});
 	(url, server)
+}
+
+#[cfg(test)]
+fn answer(text: &str) -> serde_json::Value {
+	serde_json::json!({"role": "assistant", "content": text})
+}
+
+#[test]
+fn reads_pages_through_the_tool_and_refuses_local_ones() {
+	let (url, server) = fake_chat_server(vec![
+		serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
+			"id": "call_1", "type": "function",
+			"function": {"name": FETCH_TOOL, "arguments": "{\"url\":\"http://127.0.0.1/admin\"}"}
+		}]}),
+		answer("I can't read that page."),
+	]);
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		fetch_pages: true,
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let reply = runtime()
+		.unwrap()
+		.block_on(ask(&settings, &[], "What's on my router page?", None))
+		.unwrap();
+	assert_eq!(reply, "I can't read that page.");
+	let bodies = server.join().unwrap();
+	let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+	assert_eq!(first["tools"][0]["function"]["name"], FETCH_TOOL, "{first}");
+	// The refusal went back as the tool result, after the assistant's call.
+	let second = &bodies[1];
+	assert!(
+		second.contains("call_1") && second.contains("can't be read"),
+		"{second}"
+	);
 }
 
 #[test]
 fn sends_the_web_plugin_only_to_openrouter() {
 	for (openrouter, expect_plugin) in [(true, true), (false, false)] {
-		let (url, server) = fake_chat_server("Paris.");
+		let (url, server) = fake_chat_server(vec![answer("Paris.")]);
 		let settings = Settings {
 			// The fake server stands in for OpenRouter when the URL names it.
 			base_url: if openrouter {
@@ -357,13 +465,14 @@ fn sends_the_web_plugin_only_to_openrouter() {
 			model: DEFAULT_MODEL.into(),
 			nitro: true,
 			web_search: true,
+			fetch_pages: false,
 			key: "test-key".into(),
 		};
 		let answer = runtime()
 			.unwrap()
 			.block_on(ask(&settings, &[], "Capital of France?", Some(4096)))
 			.unwrap();
-		let body: serde_json::Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+		let body: serde_json::Value = serde_json::from_str(&server.join().unwrap()[0]).unwrap();
 		assert_eq!(answer, "Paris.");
 		assert_eq!(body["model"], "anthropic/claude-haiku-5.5:nitro");
 		assert_eq!(

@@ -20,6 +20,14 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   APIs may reject it. OpenRouter uses a model's native search where it exists,
   so Claude decides when to search. `sends_the_web_plugin_only_to_openrouter`
   checks the request body against a local fake server (no key or network).
+- `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
+  model calls: tool calls are answered with `fetch::page_text` (errors go back
+  as text) until the model replies. Only the final question/answer joins the
+  history. `fetch.rs` is a trust boundary: http(s) only, every address the host
+  resolves to must be public (no loopback, private, link-local or CGNAT, IPv4
+  inside IPv6 included), redirects are followed manually and rechecked, 10 s
+  timeout, 2 MiB read, text trimmed to 6000 characters. DNS rebinding between
+  check and request is a noted shortcut.
 - Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
   `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
 - The API key is never in `config.toml`: `save_key`/`load_key` use
