@@ -11,6 +11,7 @@ dirs.workspace = true
 poibox_osc.workspace = true
 reqwest.workspace = true
 rig-core.workspace = true
+rig-memory.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 
 mod fetch;
+mod memory;
 use rig_core::completion::message::{
 	AssistantContent, ToolCall, ToolChoice, ToolName, ToolResultContent,
 };
@@ -25,9 +26,6 @@ const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
 	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs.";
 
-/// Earlier exchanges kept as context, so follow-up questions make sense.
-const HISTORY_TURNS: usize = 8;
-
 /// Where to reach the model; snapshot by each question.
 #[derive(Clone, Default)]
 pub struct Settings {
@@ -41,6 +39,8 @@ pub struct Settings {
 	pub fetch_pages: bool,
 	/// Offer tools that read and set VRChat avatar parameters and other OSC values.
 	pub osc_tools: bool,
+	/// Keep the conversation between runs; without it, it lasts until poibox closes.
+	pub memory: bool,
 	pub key: String,
 }
 
@@ -51,6 +51,16 @@ impl Settings {
 		} else {
 			self.model.clone()
 		}
+	}
+
+	/// Whether requests ask OpenRouter to cache the prompt. Its OpenAI, DeepSeek, xAI
+	/// and Groq upstreams cache on their own (as do OpenAI-compatible APIs generally);
+	/// others, such as Anthropic, cache only when asked.
+	fn marks_cache(&self) -> bool {
+		is_openrouter(&self.base_url)
+			&& !["openai/", "deepseek/", "x-ai/", "groq/"]
+				.iter()
+				.any(|vendor| self.model.starts_with(vendor))
 	}
 
 	/// Whether requests carry OpenRouter's web plugin.
@@ -124,24 +134,44 @@ pub fn question(text: &str) -> Option<&str> {
 
 type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 
-/// Answers questions one at a time on its own thread, keeping a short history.
+enum Job {
+	Ask(Settings, String, Reply),
+	Forget,
+}
+
+/// Answers questions one at a time on its own thread, remembering the conversation.
 pub struct Jarvis {
-	tx: mpsc::Sender<(Settings, String, Reply)>,
+	tx: mpsc::Sender<Job>,
 }
 
 impl Jarvis {
 	/// `osc` is the app's VRChat OSC connection, used by the avatar and OSC tools.
 	pub fn new(osc: Option<Arc<Chatbox>>) -> Self {
-		let (tx, rx) = mpsc::channel::<(Settings, String, Reply)>();
+		let (tx, rx) = mpsc::channel::<Job>();
 		std::thread::spawn(move || {
 			let runtime = match runtime() {
 				Ok(runtime) => runtime,
 				Err(error) => return tracing::error!("Jarvis could not start: {error}"),
 			};
-			let mut history: Vec<Message> = Vec::new();
+			let mut memory = memory::Memory::new(memory::Memory::default_dir());
 			// The output limit the API reported for the last model, so it isn't refetched.
 			let mut limits: Option<(String, String, Option<u32>)> = None;
-			for (settings, question, reply) in rx {
+			for job in rx {
+				let (settings, question, reply) = match job {
+					Job::Ask(settings, question, reply) => (settings, question, reply),
+					Job::Forget => {
+						if let Err(error) = memory.forget() {
+							tracing::warn!("Jarvis could not forget: {error}");
+						}
+						continue;
+					}
+				};
+				if settings.memory
+					&& let Err(error) = memory.load()
+				{
+					tracing::warn!("Jarvis's memory could not load: {error:#}");
+				}
+				let history = memory.messages();
 				let answer = runtime.block_on(async {
 					let key = (settings.base_url.clone(), settings.model.clone());
 					if limits
@@ -158,13 +188,21 @@ impl Jarvis {
 					let max_output = limits.as_ref().and_then(|(_, _, max)| *max);
 					ask(&settings, osc.as_deref(), &history, &question, max_output).await
 				});
+				let answered = answer.is_ok();
 				if let Ok(text) = &answer {
-					history.push(Message::user(question));
-					history.push(Message::assistant(text.clone()));
-					let excess = history.len().saturating_sub(HISTORY_TURNS * 2);
-					history.drain(..excess);
+					memory.push(&question, text);
+					if let Err(error) = memory.save() {
+						tracing::warn!("Jarvis's memory could not be saved: {error:#}");
+					}
 				}
 				reply(answer);
+				// After the reply, so summarizing never delays an answer.
+				if answered
+					&& memory.needs_compaction()
+					&& let Err(error) = runtime.block_on(memory.compact(&settings))
+				{
+					tracing::warn!("Jarvis's memory could not be summarized: {error:#}");
+				}
 			}
 		});
 		Self { tx }
@@ -172,7 +210,12 @@ impl Jarvis {
 
 	/// Asks `question`; `reply` runs on Jarvis's thread with the answer or error.
 	pub fn ask(&self, settings: Settings, question: &str, reply: Reply) {
-		let _ = self.tx.send((settings, question.to_owned(), reply));
+		let _ = self.tx.send(Job::Ask(settings, question.to_owned(), reply));
+	}
+
+	/// Forgets the conversation, including the one saved between runs.
+	pub fn forget(&self) {
+		let _ = self.tx.send(Job::Forget);
 	}
 }
 
@@ -451,12 +494,25 @@ async fn ask(
 		if last {
 			request = request.tool_choice(ToolChoice::None);
 		}
+		let mut extra = serde_json::Map::new();
 		if settings.searches_web() {
 			// OpenRouter uses the model's native search where it has one (Claude decides
 			// when to search), otherwise its own; a few results keep replies quick.
-			request = request.additional_params(serde_json::json!({
-				"plugins": [{"id": "web", "max_results": 3}]
-			}));
+			extra.insert(
+				"plugins".into(),
+				serde_json::json!([{"id": "web", "max_results": 3}]),
+			);
+		}
+		if settings.marks_cache() {
+			// The preamble, tools and history repeat each round and question; a cached
+			// prefix is billed at a fraction of its input price.
+			extra.insert(
+				"cache_control".into(),
+				serde_json::json!({"type": "ephemeral"}),
+			);
+		}
+		if !extra.is_empty() {
+			request = request.additional_params(serde_json::Value::Object(extra));
 		}
 		let response = tokio::time::timeout(Duration::from_secs(60), model.call(request))
 			.await
@@ -684,7 +740,7 @@ fn reads_pages_through_the_tool_and_refuses_local_ones() {
 }
 
 #[test]
-fn sends_the_web_plugin_only_to_openrouter() {
+fn sends_the_web_plugin_and_cache_marker_only_to_openrouter() {
 	for (openrouter, expect_plugin) in [(true, true), (false, false)] {
 		let (url, server) = fake_chat_server(vec![answer("Paris.")]);
 		let settings = Settings {
@@ -699,6 +755,7 @@ fn sends_the_web_plugin_only_to_openrouter() {
 			web_search: true,
 			fetch_pages: false,
 			osc_tools: false,
+			memory: false,
 			key: "test-key".into(),
 		};
 		let answer = runtime()
@@ -716,6 +773,8 @@ fn sends_the_web_plugin_only_to_openrouter() {
 		);
 		assert!(body.get("temperature").is_none(), "{body}");
 		assert_eq!(body.get("plugins").is_some(), expect_plugin, "{body}");
+		// Anthropic through OpenRouter caches only when asked.
+		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}
 }
 

@@ -5,10 +5,28 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 
 - `question(text)` returns the question when a finished sentence starts with
   "Jarvis" (case-insensitive, leading punctuation ignored, not "Jarvisfoo").
-- `Jarvis::new()` runs one worker thread with a current-thread tokio runtime and
-  keeps the last `HISTORY_TURNS` exchanges. `ask(settings, question, reply)`
-  snapshots `Settings` (base URL, model, nitro, key) per question; `reply` runs
-  on the worker with the answer or error. Requests time out after 60 s.
+- `Jarvis::new()` runs one worker thread with a current-thread tokio runtime.
+  `ask(settings, question, reply)` snapshots `Settings` (base URL, model,
+  nitro, memory, key) per question; `reply` runs on the worker with the answer
+  or error. Requests time out after 60 s. `forget()` clears the memory.
+- `memory.rs` (rig-memory, `fs` feature): the history is a rig `Conversation`
+  of final questions and answers only, sent whole. It is append-only so the
+  provider's prompt cache keeps matching its prefix; a sliding window would
+  change the prefix every question. Past `COMPACT_AT` (~4000 estimated tokens)
+  everything but the newest `KEEP_MESSAGES` becomes one summary
+  (`prepare_compaction_at` cut on a question, `summary_request` with a short
+  voice-assistant focus, `apply_summary`), run after the reply is sent. With
+  `memory` on, the conversation loads lazily from a `DirStore` in
+  `<data dir>/poibox/jarvis-memory` (created 0700) and is saved after each
+  answer and compaction; off, it lasts until poibox closes and nothing is
+  written. Forget removes the folder.
+- Caching: through OpenRouter, requests carry top-level `cache_control:
+  {"type": "ephemeral"}` (`marks_cache`) except for upstreams that cache on
+  their own (`openai/`, `deepseek/`, `x-ai/`, `groq/`), as rig's OpenRouter
+  dialect does. The generic OpenAI client used here maps rig's
+  `CacheRetention` with OpenAI's rules, so the marker goes in
+  `additional_params`. Anthropic only caches prefixes above its minimum
+  length, so short conversations may not hit the cache.
 - `PREAMBLE` asks for extremely brief, plain spoken answers: replies are spoken
   and shown in a 144-character chatbox.
 - Model parameters come from the base URL's `/models` listing (`models()`, also
