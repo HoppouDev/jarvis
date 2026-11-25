@@ -46,6 +46,13 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   the model decides, and `PREAMBLE` limits searching to current information.
   `offers_web_search_and_cache_marker_only_to_openrouter` checks the request
   body against a local fake server (no key or network).
+- "Jarvis, inflate" / "Jarvis, deflate" (the whole question, trailing
+  punctuation ignored) are `size_command`s handled on the worker without the
+  model, key or memory: `resize` reads `/avatar` over OSCQuery once and sends
+  `/avatar/eyeheight` ±1 m, clamped to `eyeheightmin`/`eyeheightmax` (0.2-5 m
+  by default). It refuses when `eyeheightscalingallowed` is false or the
+  height is already at the limit. Live VRChat reported the height as
+  `/avatar/eyeheight f = [0.735]`.
 - `current_time` is always offered: local time with its UTC offset, UTC, and
   the time at an optional `utc_offset` (`parse_offset` takes `+5`, `-08:00`,
   `UTC+5:30`, `-0330`; no zone names, which would need a tz database). It is

@@ -173,6 +173,13 @@ impl Jarvis {
 						continue;
 					}
 				};
+				if let Some(delta) = size_command(&question) {
+					reply(match osc.as_deref() {
+						Some(osc) => runtime.block_on(resize(osc, delta)),
+						None => Err(anyhow::anyhow!("OSC is not running")),
+					});
+					continue;
+				}
 				if settings.memory
 					&& let Err(error) = memory.load()
 				{
@@ -392,6 +399,97 @@ fn osc_tools() -> [ToolDefinition; 2] {
 			}),
 		),
 	]
+}
+
+/// "Jarvis, inflate" / "Jarvis, deflate": a change of avatar eye height in metres.
+/// Handled without the model, so they are instant and need no API key.
+fn size_command(question: &str) -> Option<f32> {
+	let word = question
+		.trim()
+		.trim_end_matches(|c: char| !c.is_alphanumeric())
+		.to_ascii_lowercase();
+	match word.as_str() {
+		"inflate" => Some(1.0),
+		"deflate" => Some(-1.0),
+		_ => None,
+	}
+}
+
+/// The value of `path` in a `Chatbox::query` listing (`path type = [value]`).
+fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
+	listing.lines().find_map(|line| {
+		let rest = line.strip_prefix(path)?.strip_prefix(' ')?;
+		let (_, value) = rest.split_once(" = ")?;
+		Some(value.trim_start_matches('[').trim_end_matches(']').trim())
+	})
+}
+
+/// The eye height `delta` metres from the current one within the world's limits,
+/// or why the avatar can't change size.
+fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
+	let number = |path| -> Option<f32> { listed(listing, path)?.parse().ok() };
+	if listed(listing, "/avatar/eyeheightscalingallowed") == Some("false") {
+		return Err("This world doesn't allow avatar scaling.".to_owned());
+	}
+	let current = number("/avatar/eyeheight").ok_or("VRChat didn't report your height.")?;
+	let (min, max) = (
+		number("/avatar/eyeheightmin").unwrap_or(0.2),
+		number("/avatar/eyeheightmax").unwrap_or(5.0),
+	);
+	let target = (current + delta).clamp(min, max);
+	if (target - current).abs() < 0.01 {
+		return Err(format!(
+			"You're already as {} as this world allows.",
+			if delta > 0.0 { "big" } else { "small" }
+		));
+	}
+	Ok(target)
+}
+
+async fn resize(osc: &Chatbox, delta: f32) -> anyhow::Result<String> {
+	let listing = osc.query("/avatar").await.map_err(anyhow::Error::msg)?;
+	let target = match resized_height(&listing, delta) {
+		Ok(target) => target,
+		// A refusal is the answer, spoken like any other.
+		Err(why) => return Ok(why),
+	};
+	osc.send("/avatar/eyeheight", Value::Float(target))
+		.await
+		.map_err(anyhow::Error::msg)?;
+	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
+	Ok(format!("{verb} to {target:.1} meters."))
+}
+
+#[test]
+fn inflate_and_deflate_change_eye_height_within_limits() {
+	assert_eq!(size_command("inflate."), Some(1.0));
+	assert_eq!(size_command(" Deflate!"), Some(-1.0));
+	assert_eq!(size_command("inflate my balloon"), None);
+	let listing = |height: f32, allowed: bool| {
+		format!(
+			"/avatar/change s = [\"avtr_x\"]\n/avatar/eyeheight f = [{height}]\n\
+			 /avatar/eyeheightmax f = [5.0]\n/avatar/eyeheightmin f = [0.2]\n\
+			 /avatar/eyeheightscalingallowed T = [{allowed}]"
+		)
+	};
+	assert_eq!(resized_height(&listing(0.735, true), 1.0), Ok(1.735));
+	assert_eq!(resized_height(&listing(4.5, true), 1.0), Ok(5.0));
+	assert_eq!(resized_height(&listing(0.735, true), -1.0), Ok(0.2));
+	assert!(
+		resized_height(&listing(5.0, true), 1.0)
+			.unwrap_err()
+			.contains("big")
+	);
+	assert!(
+		resized_height(&listing(0.2, true), -1.0)
+			.unwrap_err()
+			.contains("small")
+	);
+	assert!(
+		resized_height(&listing(1.0, false), 1.0)
+			.unwrap_err()
+			.contains("scaling")
+	);
 }
 
 /// Runs one tool call; every outcome, errors included, is text for the model.
