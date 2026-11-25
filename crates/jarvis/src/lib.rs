@@ -380,6 +380,8 @@ async fn ask(
 	let model = settings.client().chat(settings.model_id());
 	// This question's turns: the question, then any tool calls and their results.
 	let mut turns = vec![Message::user(question)];
+	// The latest tool failure, reported if the model ends without saying anything.
+	let mut last_failure: Option<String> = None;
 	for round in 1..=MAX_ROUNDS {
 		// The last round forbids tool calls, so the model has to answer with what it has.
 		// The definitions stay: Anthropic rejects tool history without them.
@@ -418,7 +420,13 @@ async fn ask(
 			.collect();
 		if calls.is_empty() {
 			let text = plain(&response.text());
-			anyhow::ensure!(!text.is_empty(), "Jarvis returned no answer");
+			anyhow::ensure!(
+				!text.is_empty(),
+				"{}",
+				last_failure
+					.as_deref()
+					.unwrap_or("Jarvis returned no answer")
+			);
 			return Ok(text);
 		}
 		let mut results = Vec::new();
@@ -427,6 +435,9 @@ async fn ask(
 			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc))
 				.await
 				.unwrap_or_else(|_| "The tool took too long and was stopped.".to_owned());
+			if text.starts_with("Could not") || text.starts_with("Missing") {
+				last_failure = Some(text.clone());
+			}
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
 		turns.push(Message::from(response.choice.clone()));
