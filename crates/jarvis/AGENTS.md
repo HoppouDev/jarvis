@@ -36,6 +36,13 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   lines, via `Chatbox::query`) and `osc_send` (`Chatbox::send`, which types
   avatar parameters from their OSCQuery declaration). `Jarvis::new` takes the
   app's `Chatbox`, so there is one VRChat OSC connection.
+- `vrcfury_internal` hides VRCFury bookkeeping (`VF<n>_TC_…` tracking control,
+  `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
+  `osc_send`; changing tracking control can disable head, hand or foot tracking.
+  Avatar features such as `VF107_Accessories/Pentagram/Enabled` stay usable.
+- `osc_send`'s description carries the user's GoGoLoco flight recipe: fly is
+  `Go/Mirror` true then `Go/Float` 1; land is `Go/Float` 0 then `Go/Mirror`
+  false.
 - `plain()` runs on every final reply: markdown links keep their label,
   citations (`[1]`), bare URLs, markdown symbols, list markers and emoji go,
   and lines join into one paragraph. Prompting alone does not stop search

@@ -217,7 +217,9 @@ fn osc_tools() -> [ToolDefinition; 2] {
 			"Send one OSC message to VRChat, such as setting an avatar parameter at \
 			 /avatar/parameters/<Name>. The value is converted to the parameter's declared \
 			 type. The result reports the value VRChat holds afterwards, so there is no need \
-			 to check again. Only change what the user asked for.",
+			 to check again. Only change what the user asked for. To fly with GoGoLoco: send \
+			 true to /avatar/parameters/Go/Mirror, then 1 to /avatar/parameters/Go/Float. To \
+			 land: 0 to /avatar/parameters/Go/Float, then false to /avatar/parameters/Go/Mirror.",
 			serde_json::json!({
 				"type": "object",
 				"properties": {
@@ -248,6 +250,14 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 		(OSC_QUERY_TOOL, Some(osc)) => osc
 			.query(text("path").unwrap_or("/avatar/parameters"))
 			.await
+			.map(|listing| {
+				// Internals stay out of sight, so vague requests never reach them.
+				let lines: Vec<_> = listing
+					.lines()
+					.filter(|line| !vrcfury_internal(line.split(' ').next().unwrap_or(line)))
+					.collect();
+				lines.join("\n")
+			})
 			.unwrap_or_else(|error| format!("Could not read: {error}")),
 		(OSC_SEND_TOOL, Some(osc)) => {
 			let value = match arguments.get("value") {
@@ -262,6 +272,10 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 			let Some(address) = text("address") else {
 				return "Missing address.".to_owned();
 			};
+			if vrcfury_internal(address) {
+				return "Could not send: that is a VRCFury internal parameter and must not be changed."
+					.to_owned();
+			}
 			tracing::info!(address, ?value, "Jarvis is sending OSC");
 			match osc.send(address, value).await {
 				Ok(()) => {
@@ -277,6 +291,43 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 			}
 		}
 		_ => "Unknown tool.".to_owned(),
+	}
+}
+
+/// VRCFury's own bookkeeping, not avatar features: tracking control (`VF<n>_TC_…`)
+/// and version markers (`VF_…`, or `VF<n>_` with no name). Changing tracking control
+/// can switch off head, hand or foot tracking. Features such as
+/// `VF107_Accessories/Pentagram/Enabled` stay usable.
+fn vrcfury_internal(address: &str) -> bool {
+	let name = address
+		.strip_prefix("/avatar/parameters/")
+		.unwrap_or(address);
+	let Some(rest) = name.strip_prefix("VF") else {
+		return false;
+	};
+	let digits = rest.chars().take_while(char::is_ascii_digit).count();
+	let after = &rest[digits..];
+	after.starts_with("_TC_") || after == "_" || (digits == 0 && after.starts_with('_'))
+}
+
+#[test]
+fn only_vrcfury_internals_are_off_limits() {
+	for internal in [
+		"/avatar/parameters/VF14_TC_current_trackingHead",
+		"/avatar/parameters/VF14_TC_VRC_Avatar_Descriptor_trackingHip",
+		"/avatar/parameters/VF_1.1336.0",
+		"/avatar/parameters/VF_N",
+		"/avatar/parameters/VF114_",
+	] {
+		assert!(vrcfury_internal(internal), "{internal}");
+	}
+	for feature in [
+		"/avatar/parameters/VF107_Accessories/Pentagram/Enabled",
+		"/avatar/parameters/Coat",
+		"/avatar/parameters/Go/Float",
+		"/avatar/parameters/VFX",
+	] {
+		assert!(!vrcfury_internal(feature), "{feature}");
 	}
 }
 
