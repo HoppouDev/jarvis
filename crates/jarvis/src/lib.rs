@@ -407,7 +407,9 @@ async fn ask(
 		let mut results = Vec::new();
 		for call in &calls {
 			// Failures go back to the model as text, so it can answer without them.
-			let text = run_tool(call, osc).await;
+			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc))
+				.await
+				.unwrap_or_else(|_| "The tool took too long and was stopped.".to_owned());
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
 		turns.push(Message::from(response.choice.clone()));
