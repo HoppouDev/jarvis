@@ -21,7 +21,9 @@ pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
 
 /// Replies are spoken aloud and shown in a 144-character chatbox, so they must be tiny.
 const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech app. \
-	You can search the web for current facts when a question needs them. \
+	Search the web only when the answer depends on current or recent information you \
+	cannot know reliably, such as news, weather, prices, scores or live events; answer \
+	everything else from your own knowledge without searching. \
 	Be extremely brief: answer in one short sentence, ideally under 15 words, never more \
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
 	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs.";
@@ -33,7 +35,7 @@ pub struct Settings {
 	pub model: String,
 	/// OpenRouter's throughput-first provider routing: the `:nitro` model suffix.
 	pub nitro: bool,
-	/// OpenRouter's web search plugin; ignored for other base URLs, which may reject it.
+	/// OpenRouter's web search server tool; ignored for other base URLs, which may reject it.
 	pub web_search: bool,
 	/// Offer the page fetch tool, for APIs and models that support tool calls.
 	pub fetch_pages: bool,
@@ -63,7 +65,7 @@ impl Settings {
 				.any(|vendor| self.model.starts_with(vendor))
 	}
 
-	/// Whether requests carry OpenRouter's web plugin.
+	/// Whether requests offer OpenRouter's web search tool.
 	pub fn searches_web(&self) -> bool {
 		self.web_search && is_openrouter(&self.base_url)
 	}
@@ -375,7 +377,7 @@ fn only_vrcfury_internals_are_off_limits() {
 }
 
 /// Replies are spoken and shown in a chatbox: plain sentences only, whatever the
-/// model or a search plugin adds. Drops markdown, links, citations and emoji.
+/// model or a search tool adds. Drops markdown, links, citations and emoji.
 fn plain(text: &str) -> String {
 	let mut out = String::new();
 	let mut rest = text;
@@ -496,11 +498,15 @@ async fn ask(
 		}
 		let mut extra = serde_json::Map::new();
 		if settings.searches_web() {
-			// OpenRouter uses the model's native search where it has one (Claude decides
-			// when to search), otherwise its own; a few results keep replies quick.
+			// A tool the model calls only when it needs to: the old `web` plugin searched
+			// on every request, each tool round included. Native search where the model has
+			// it, else Exa; one search per request and few results keep replies quick.
 			extra.insert(
-				"plugins".into(),
-				serde_json::json!([{"id": "web", "max_results": 3}]),
+				"tools".into(),
+				serde_json::json!([{
+					"type": "openrouter:web_search",
+					"parameters": {"max_results": 3, "max_uses": 1}
+				}]),
 			);
 		}
 		if settings.marks_cache() {
@@ -740,8 +746,8 @@ fn reads_pages_through_the_tool_and_refuses_local_ones() {
 }
 
 #[test]
-fn sends_the_web_plugin_and_cache_marker_only_to_openrouter() {
-	for (openrouter, expect_plugin) in [(true, true), (false, false)] {
+fn offers_web_search_and_cache_marker_only_to_openrouter() {
+	for openrouter in [true, false] {
 		let (url, server) = fake_chat_server(vec![answer("Paris.")]);
 		let settings = Settings {
 			// The fake server stands in for OpenRouter when the URL names it.
@@ -753,7 +759,7 @@ fn sends_the_web_plugin_and_cache_marker_only_to_openrouter() {
 			model: DEFAULT_MODEL.into(),
 			nitro: true,
 			web_search: true,
-			fetch_pages: false,
+			fetch_pages: true,
 			osc_tools: false,
 			memory: false,
 			key: "test-key".into(),
@@ -772,7 +778,22 @@ fn sends_the_web_plugin_and_cache_marker_only_to_openrouter() {
 			Some(4096)
 		);
 		assert!(body.get("temperature").is_none(), "{body}");
-		assert_eq!(body.get("plugins").is_some(), expect_plugin, "{body}");
+		// A search tool the model may call, not the plugin that searches every request.
+		assert!(body.get("plugins").is_none(), "{body}");
+		let tools = body["tools"].as_array().cloned().unwrap_or_default();
+		let search = tools
+			.iter()
+			.find(|tool| tool["type"] == "openrouter:web_search");
+		assert_eq!(search.is_some(), openrouter, "{body}");
+		if let Some(search) = search {
+			assert_eq!(search["parameters"]["max_uses"], 1, "{body}");
+			assert!(
+				tools
+					.iter()
+					.any(|tool| tool["function"]["name"] == FETCH_TOOL),
+				"{body}"
+			);
+		}
 		// Anthropic through OpenRouter caches only when asked.
 		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}

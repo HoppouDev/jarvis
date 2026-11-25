@@ -33,11 +33,15 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   used for the app's searchable dropdown): `max_output_tokens` caps
   `max_tokens` at 8192 at most, leaving room for reasoning. No sampling
   parameters are sent; some models (Claude Haiku 5.5) reject non-default values.
-- `web_search` adds OpenRouter's `plugins: [{"id": "web", "max_results": 3}]`
-  through rig's `additional_params`, only when `is_openrouter(base_url)`: other
-  APIs may reject it. OpenRouter uses a model's native search where it exists,
-  so Claude decides when to search. `sends_the_web_plugin_only_to_openrouter`
-  checks the request body against a local fake server (no key or network).
+- `web_search` offers OpenRouter's `openrouter:web_search` server tool
+  (`max_results` 3, `max_uses` 1 per request) through rig's
+  `additional_params`, whose `tools` rig appends to the function tools; only
+  when `is_openrouter(base_url)`, as other APIs may reject it. Not the legacy
+  `plugins: [{"id": "web"}]`: OpenRouter documents that it always searches
+  once per request, so every question and tool round searched. With the tool,
+  the model decides, and `PREAMBLE` limits searching to current information.
+  `offers_web_search_and_cache_marker_only_to_openrouter` checks the request
+  body against a local fake server (no key or network).
 - `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
   model calls: tool calls are answered with `fetch::page_text` (errors go back
   as text) until the model replies. Only the final question/answer joins the
