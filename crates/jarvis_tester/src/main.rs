@@ -775,24 +775,20 @@ fn error_box(ui: &mut egui::Ui, text: &str) {
 
 /// A run of Jarvis's actions, one line each in a single box above the answer.
 fn tool_calls(ui: &mut egui::Ui, run: &[Entry]) {
-	// In a row, so the box is only as wide as its longest line.
-	ui.horizontal(|ui| {
-		egui::Frame::new()
-			.fill(MANTLE)
-			.corner_radius(10)
-			.inner_margin(egui::Margin::symmetric(10, 6))
-			.show(ui, |ui| {
-				ui.set_max_width(ui.available_width());
-				ui.vertical(|ui| {
-					ui.spacing_mut().item_spacing.y = 4.0;
-					for entry in run {
-						if let Entry::Tool(text) = entry {
-							tool_line(ui, text);
-						}
-					}
-				});
-			});
-	});
+	egui::Frame::new()
+		.fill(MANTLE)
+		.corner_radius(10)
+		.inner_margin(egui::Margin::symmetric(10, 6))
+		.show(ui, |ui| {
+			// The column's full width, whatever the lines' length.
+			ui.set_width(ui.available_width());
+			ui.spacing_mut().item_spacing.y = 4.0;
+			for entry in run {
+				if let Entry::Tool(text) = entry {
+					tool_line(ui, text);
+				}
+			}
+		});
 	ui.add_space(8.0);
 }
 
