@@ -30,6 +30,8 @@ pub const FRAME: &str = "eye.raw";
 /// Why a requested capture failed, as text.
 pub const ERROR: &str = "eye.err";
 pub const MAGIC: &[u8; 4] = b"PXR1";
+/// Touched about once a second while a VR app with the layer submits frames.
+pub const ALIVE: &str = "vr.alive";
 
 /// Where the host app and the layer meet; the home folder is shared with Steam's
 /// container. Named for poibox, the first host, so installed layers keep working.
@@ -517,8 +519,34 @@ unsafe extern "system" fn end_frame(
 	session: xr::Session,
 	info: *const xr::FrameEndInfo,
 ) -> xr::Result {
-	guard((), || unsafe { capture_if_requested(session, info) });
+	guard((), || {
+		mark_alive(session);
+		unsafe { capture_if_requested(session, info) }
+	});
 	unsafe { (next().end_frame)(session, info) }
+}
+
+/// Touches [`ALIVE`] at most once a second for a tracked session, so the host can
+/// tell VR from desktop mode without waiting for a request to time out.
+fn mark_alive(session: xr::Session) {
+	static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+	let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+	if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
+		|| !with_state(|state| state.sessions.contains_key(&session.into_raw()))
+	{
+		return;
+	}
+	*last = Some(std::time::Instant::now());
+	let Some(dir) = capture_dir() else { return };
+	let _ = std::fs::create_dir_all(&dir);
+	if let Ok(file) = std::fs::File::options()
+		.create(true)
+		.truncate(false)
+		.write(true)
+		.open(dir.join(ALIVE))
+	{
+		let _ = file.set_modified(std::time::SystemTime::now());
+	}
 }
 
 unsafe fn capture_if_requested(session: xr::Session, info: *const xr::FrameEndInfo) {
@@ -845,6 +873,16 @@ pub fn uninstall() -> std::io::Result<()> {
 	remove(MANIFEST)
 }
 
+/// Whether a VR app with the layer drew a frame in the last few seconds. False in
+/// desktop mode, and for VR apps started before the layer was installed.
+pub fn vr_active() -> bool {
+	capture_dir()
+		.and_then(|dir| std::fs::metadata(dir.join(ALIVE)).ok())
+		.and_then(|meta| meta.modified().ok())
+		.and_then(|at| at.elapsed().ok())
+		.is_some_and(|age| age < std::time::Duration::from_secs(5))
+}
+
 /// Asks the layer for the left eye and waits up to `timeout` for it. Blocks.
 pub fn request(timeout: std::time::Duration) -> Result<Frame, String> {
 	let dir = capture_dir().ok_or("No home folder")?;
@@ -868,5 +906,5 @@ pub fn request(timeout: std::time::Duration) -> Result<Frame, String> {
 	}
 	// Left behind, a request would capture whenever a VR app next starts.
 	let _ = std::fs::remove_file(dir.join(REQUEST));
-	Err("No VR frame arrived. Restart VRChat after turning on VR view, and make sure it is running in VR.".to_owned())
+	Err("No VR frame arrived. Restart VRChat after turning on screenshots, and make sure it is running in VR.".to_owned())
 }

@@ -1,11 +1,19 @@
 # jarvis_vr_capture
 
 An implicit OpenXR API layer (cdylib) that copies the left eye of a VR app's
-last submitted frame on request, for Jarvis's `view_vr` tool. Linux only. The
+last submitted frame on request, for Jarvis's `screenshot` tool. Linux only. The
 rlib half holds the shared file protocol and install helpers.
 
-- Stack it was built for: VRChat on Proton, then xrizer (OpenVR to OpenXR,
-  Vulkan only), then WiVRn (Monado, out-of-process compositor). WiVRn's D-Bus
+- Stacks: VRChat on Proton, then xrizer (OpenVR to OpenXR, Vulkan only), then
+  WiVRn (Monado, out-of-process compositor); tested live. Or VRChat in its
+  native OpenXR mode: Proton's wineopenxr turns the D3D11 session into a host
+  Vulkan one (`GRAPHICS_BINDING_VULKAN2_KHR` has the same structure type),
+  which the layer handles the same way; one array swapchain or one per eye
+  both work, as view 0 names its own swapchain. Not tested live; as recalled,
+  not checked in Proton's source, wineopenxr transitions DXVK's images to
+  `COLOR_ATTACHMENT_OPTIMAL` before release and locks DXVK's submission queue
+  around `xrEndFrame`, like the xrizer path. Steam needs
+  `PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1` for either. WiVRn's D-Bus
   interface has no frame readback, so the copy happens in the app's process.
 - `install(library)` copies the library to
   `~/.local/share/poibox/openxr/libjarvis_vr_capture.so` (renamed into place;
@@ -39,6 +47,11 @@ rlib half holds the shared file protocol and install helpers.
   `TRANSFER_SRC_OPTIMAL` and back, waits on a fence (1 s at most) and stalls
   only the captured frame. On timeout the scratch objects are leaked, not
   freed under the GPU.
+- `xrEndFrame` also touches `vr.alive` in `capture_dir()` at most once a
+  second for a tracked session; `vr_active()` (age under 5 s) is how Jarvis
+  picks VR over the desktop window without waiting out a request. Layers
+  installed before this never touch it, so Jarvis falls back to the desktop
+  window until the layer is reinstalled and VRChat restarted.
 - Every hook runs its own logic under `catch_unwind` and always calls the next
   layer, so a bug cannot unwind into or crash the app. One runtime per
   process: the next layer's functions are stored once.
