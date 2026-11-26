@@ -48,6 +48,9 @@ pub struct Settings {
 	pub osc_tools: bool,
 	/// Keep the conversation between runs; without it, it lasts until poibox closes.
 	pub memory: bool,
+	/// Offer the tool that looks through the user's left eye (Linux, needs the
+	/// `poibox_vr_capture` OpenXR layer installed and the VR app restarted).
+	pub vr_view: bool,
 	pub key: String,
 }
 
@@ -274,6 +277,60 @@ fn fetch_tool() -> ToolDefinition {
 
 const FETCH_TOOL: &str = "fetch_page";
 const TIME_TOOL: &str = "current_time";
+const VIEW_TOOL: &str = "view_vr";
+
+fn view_tool() -> ToolDefinition {
+	ToolDefinition::new(
+		ToolName::new(VIEW_TOOL).expect("non-empty tool name"),
+		"See what the user sees in VR right now: an image of their left eye's view. Use \
+		 it when a question is about what they are looking at, such as what something is \
+		 or what a sign says.",
+		serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
+	)
+}
+
+/// The longest side sent to the model: enough to read signs, and few image tokens.
+const VIEW_SIZE: u32 = 1024;
+
+/// The user's left eye as a JPEG for the model, or why there is none. Blocks.
+fn eye_jpeg() -> Result<Vec<u8>, String> {
+	let frame = poibox_vr_capture::request(Duration::from_secs(3))?;
+	let (width, height) = (frame.width, frame.height);
+	let pixels = frame.into_rgba()?;
+	let image =
+		image::RgbaImage::from_raw(width, height, pixels).ok_or("The eye image is damaged.")?;
+	let small = image::DynamicImage::ImageRgba8(image)
+		.thumbnail(VIEW_SIZE, VIEW_SIZE)
+		.to_rgb8();
+	let mut jpeg = Vec::new();
+	image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
+		.encode_image(&small)
+		.map_err(|e| e.to_string())?;
+	Ok(jpeg)
+}
+
+/// The view tool's result: the image, or the reason as text.
+async fn view_result() -> Vec<ToolResultContent> {
+	use base64::Engine as _;
+	use rig_core::completion::message::{DocumentSourceKind, Image, ImageMediaType};
+	match tokio::task::spawn_blocking(eye_jpeg).await {
+		Ok(Ok(jpeg)) => vec![
+			ToolResultContent::text("The user's left eye, now:"),
+			ToolResultContent::Image(Image {
+				data: DocumentSourceKind::base64(
+					base64::engine::general_purpose::STANDARD.encode(jpeg),
+				),
+				media_type: Some(ImageMediaType::JPEG),
+				detail: None,
+				native: None,
+			}),
+		],
+		Ok(Err(why)) => vec![ToolResultContent::text(format!("Could not see: {why}"))],
+		Err(_) => vec![ToolResultContent::text(
+			"Could not see: the capture stopped.",
+		)],
+	}
+}
 
 /// A tool rather than a preamble line: a changing preamble would defeat the prompt cache.
 fn time_tool() -> ToolDefinition {
@@ -799,6 +856,9 @@ async fn ask(
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
+		if settings.vr_view && cfg!(target_os = "linux") {
+			request = request.tool(view_tool());
+		}
 		if settings.fetch_pages {
 			request = request.tool(fetch_tool());
 		}
@@ -856,6 +916,18 @@ async fn ask(
 		}
 		let mut results = Vec::new();
 		for call in &calls {
+			if call.function.name == VIEW_TOOL {
+				let content = view_result().await;
+				if let Some(why) = content
+					.iter()
+					.find_map(|part| part.as_text())
+					.filter(|t| t.starts_with("Could not"))
+				{
+					last_failure = Some(why.to_owned());
+				}
+				results.push(call.result(content));
+				continue;
+			}
 			// Failures go back to the model as text, so it can answer without them.
 			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc))
 				.await
@@ -1081,6 +1153,7 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 			fetch_pages: true,
 			osc_tools: false,
 			memory: false,
+			vr_view: false,
 			key: "test-key".into(),
 		};
 		let answer = runtime()

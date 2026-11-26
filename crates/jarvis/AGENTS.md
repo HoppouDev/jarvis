@@ -60,6 +60,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
   preserving the wake word and punctuation. Only when Jarvis is enabled;
   never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
+- `vr_view` (Linux) offers `view_vr`: `poibox_vr_capture::request` (3 s),
+  `into_rgba`, a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
+  quality 80, sent as an image part of the tool result (rig sends tool results
+  with images as content arrays; OpenRouter passes them to Claude). Failures
+  are text. Only questions and answers reach memory, never the image.
 - `current_time` is always offered: local time with its UTC offset, UTC, and
   the time at an optional `utc_offset` (`parse_offset` takes `+5`, `-08:00`,
   `UTC+5:30`, `-0330`; no zone names, which would need a tz database). It is
