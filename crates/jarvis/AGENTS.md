@@ -53,6 +53,13 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   by default). It refuses when `eyeheightscalingallowed` is false or the
   height is already at the limit. Live VRChat reported the height as
   `/avatar/eyeheight f = [0.735]`.
+  Whole-command recognition aliases also accept "inflates", "inflated",
+  "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
+  "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`
+  uses the same matcher to replace the command with "inflate" or "deflate"
+  in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
+  preserving the wake word and punctuation. Only when Jarvis is enabled;
+  never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
 - `current_time` is always offered: local time with its UTC offset, UTC, and
   the time at an optional `utc_offset` (`parse_offset` takes `+5`, `-08:00`,
   `UTC+5:30`, `-0330`; no zone names, which would need a tz database). It is

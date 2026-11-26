@@ -139,6 +139,28 @@ pub fn question(text: &str) -> Option<&str> {
 	(!rest.is_empty()).then_some(rest)
 }
 
+/// Corrects a complete Jarvis size command, preserving its prefix and punctuation.
+/// Returns `None` for unchanged text and ordinary questions or dictation.
+pub fn correct_command(text: &str) -> Option<String> {
+	let question = question(text)?;
+	let command = if size_command(question)? > 0.0 {
+		"inflate"
+	} else {
+		"deflate"
+	};
+	let end = question
+		.trim_end_matches(|c: char| !c.is_alphanumeric())
+		.len();
+	if &question[..end] == command {
+		return None;
+	}
+	Some(format!(
+		"{}{command}{}",
+		&text[..text.len() - question.len()],
+		&question[end..]
+	))
+}
+
 type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 
 enum Job {
@@ -407,10 +429,14 @@ fn size_command(question: &str) -> Option<f32> {
 	let word = question
 		.trim()
 		.trim_end_matches(|c: char| !c.is_alphanumeric())
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
 		.to_ascii_lowercase();
 	match word.as_str() {
-		"inflate" => Some(1.0),
-		"deflate" => Some(-1.0),
+		// Whole-command aliases keep Parakeet mishearings out of ordinary dictation.
+		"inflate" | "inflates" | "inflated" | "in flight" | "in-flight" => Some(1.0),
+		"deflate" | "deflates" | "deflated" | "deflayed" | "defleit" | "de flat" => Some(-1.0),
 		_ => None,
 	}
 }
@@ -458,6 +484,76 @@ async fn resize(osc: &Chatbox, delta: f32) -> anyhow::Result<String> {
 		.map_err(anyhow::Error::msg)?;
 	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
 	Ok(format!("{verb} to {target:.1} meters."))
+}
+
+#[test]
+fn size_commands_accept_recognition_variants_only_as_whole_jarvis_requests() {
+	for (text, delta) in [
+		("Jarvis, inflate.", 1.0),
+		("Jarvis, inflates.", 1.0),
+		("Jarvis inflated!", 1.0),
+		("JARVIS, IN FLIGHT?", 1.0),
+		("Jarvis, in-flight.", 1.0),
+		("Jarvis, in   flight.", 1.0),
+		("Jarvis, deflate.", -1.0),
+		("Jarvis, deflates.", -1.0),
+		("Jarvis, deflated!", -1.0),
+		("Jarvis deflayed", -1.0),
+		("Jarvis, defleit.", -1.0),
+		("Jarvis, de flat.", -1.0),
+	] {
+		assert_eq!(question(text).and_then(size_command), Some(delta), "{text}");
+	}
+	for text in [
+		"inflate",
+		"in flight",
+		"deflayed",
+		"Jarvisfoo defleit",
+		"I told Jarvis to deflate",
+		"Jarvis, inflate my balloon",
+		"Jarvis, what does defleit mean?",
+		"Jarvis, in flight entertainment",
+		"Jarvis, don't deflate",
+		"Jarvis, inflate or deflate",
+	] {
+		assert_eq!(question(text).and_then(size_command), None, "{text}");
+	}
+}
+
+#[test]
+fn corrects_command_text_without_rewriting_other_speech() {
+	for (text, expected) in [
+		("Jarvis, de flat.", "Jarvis, deflate."),
+		("Jarvis deflayed", "Jarvis deflate"),
+		("Jarvis, defleit!", "Jarvis, deflate!"),
+		("Jarvis deflates.", "Jarvis deflate."),
+		("Jarvis deflated", "Jarvis deflate"),
+		("Jarvis inflates.", "Jarvis inflate."),
+		("Jarvis inflated", "Jarvis inflate"),
+		("Jarvis, in flight.", "Jarvis, inflate."),
+		("Jarvis in-flight!", "Jarvis inflate!"),
+		("  “JARVIS… DE   FLAT!”  ", "  “JARVIS… deflate!”  "),
+	] {
+		let corrected = correct_command(text).unwrap();
+		assert_eq!(corrected, expected, "{text}");
+		assert_eq!(correct_command(&corrected), None, "already corrected");
+		assert_eq!(
+			question(text).and_then(size_command),
+			question(&corrected).and_then(size_command),
+		);
+	}
+	for text in [
+		"Jarvis, inflate.",
+		"Jarvis deflate!",
+		"de flat",
+		"We're in flight.",
+		"Jarvis, in flight entertainment",
+		"Jarvis, what does de flat mean?",
+		"Jarvisfoo de flat",
+		"Jarvis, don't deflate",
+	] {
+		assert_eq!(correct_command(text), None, "{text}");
+	}
 }
 
 #[test]
