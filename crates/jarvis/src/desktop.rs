@@ -108,24 +108,7 @@ pub fn capture() -> Result<image::RgbaImage, String> {
 	image::RgbaImage::from_raw(
 		u32::from(width),
 		u32::from(height),
-		bgrx_to_rgba(&image.data),
+		crate::bgrx_to_rgba(&image.data),
 	)
 	.ok_or_else(|| "VRChat's window image was cut short.".to_owned())
-}
-
-/// X's little-endian 32-bit pixels (blue, green, red, unused) as opaque RGBA.
-fn bgrx_to_rgba(data: &[u8]) -> Vec<u8> {
-	let (pixels, _) = data.as_chunks::<4>();
-	pixels
-		.iter()
-		.flat_map(|[b, g, r, _]| [*r, *g, *b, 255])
-		.collect()
-}
-
-#[test]
-fn converts_x_pixels_to_opaque_rgba() {
-	assert_eq!(
-		bgrx_to_rgba(&[1, 2, 3, 0, 4, 5, 6, 9]),
-		[3, 2, 1, 255, 6, 5, 4, 255]
-	);
 }

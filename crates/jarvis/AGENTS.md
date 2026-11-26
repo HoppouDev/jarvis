@@ -73,15 +73,22 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
   preserving the wake word and punctuation. Only when Jarvis is enabled;
   never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
-- `screenshot` (Linux) offers the `screenshot` tool (was `view_vr`; the
-  `Settings` field was `vr_view`). While `jarvis_vr_capture::vr_active()` (the
-  layer touched `vr.alive` in the last 5 s) it asks the layer for the left eye
+- `screenshot` (Linux and Windows) offers the `screenshot` tool (was
+  `view_vr`; the `Settings` field was `vr_view`). While
+  `jarvis_vr_capture::vr_active()` (the layer touched `vr.alive` in the last
+  5 s) it asks the layer for the left eye
   (`request`, 3 s, `into_rgba`); otherwise `desktop.rs` reads VRChat's window
   over X11 (x11rb, no libxcb): the largest viewable `_NET_CLIENT_LIST` window
   whose `WM_CLASS` is `steam_app_438100`, `GetImage` in Z format, accepted only
   as 32-bit little-endian BGRX. Proton runs VRChat under XWayland on Wayland.
   Not checked live: XWayland may hand a fullscreen Vulkan window's frames
-  straight to the compositor, leaving the X pixmap black or stale. Either image
+  straight to the compositor, leaving the X pixmap black or stale. On Windows
+  `desktop_windows.rs` (same `desktop` module name, windows-sys) finds the
+  window titled `VRChat` and draws its client area with `PrintWindow`
+  (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, so DirectX content isn't black;
+  exclusive fullscreen may still be). There is no VR capture on Windows, so in
+  VR it is VRChat's desktop mirror. Not checked live; `cargo xwin clippy
+  --target x86_64-pc-windows-msvc` builds it. Either image
   then gets a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
   quality 80, sent as an image part of the tool result (rig sends tool results
   with images as content arrays; OpenRouter passes them to Claude). Failures

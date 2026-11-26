@@ -9,6 +9,9 @@ use anyhow::Context;
 
 #[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(windows)]
+#[path = "desktop_windows.rs"]
+mod desktop;
 mod fetch;
 mod memory;
 use rig_core::completion::message::{
@@ -76,9 +79,9 @@ pub struct Settings {
 	pub osc_tools: bool,
 	/// Keep the conversation between runs; without it, it lasts until the app closes.
 	pub memory: bool,
-	/// Offer the screenshot tool (Linux): the user's left eye in VR, through the
-	/// `jarvis_vr_capture` OpenXR layer (installed, and VRChat restarted since), or
-	/// VRChat's window in desktop mode.
+	/// Offer the screenshot tool (Linux and Windows): on Linux the user's left eye in
+	/// VR, through the `jarvis_vr_capture` OpenXR layer (installed, and VRChat
+	/// restarted since); otherwise, and always on Windows, VRChat's window.
 	pub screenshot: bool,
 	/// Reasoning effort: empty for the model's default, `"off"` to turn reasoning off
 	/// (refused by models whose [`Reasoning::mandatory`] is set), or one of the
@@ -563,10 +566,29 @@ fn screenshot() -> Result<(&'static str, image::RgbaImage), String> {
 			.ok_or("The eye image is damaged.")?;
 		return Ok(("The user's left eye in VR, now:", image));
 	}
-	#[cfg(target_os = "linux")]
+	#[cfg(any(target_os = "linux", windows))]
 	return Ok(("VRChat's window on the desktop, now:", desktop::capture()?));
-	#[cfg(not(target_os = "linux"))]
-	Err("Screenshots work only on Linux.".to_owned())
+	#[cfg(not(any(target_os = "linux", windows)))]
+	Err("Screenshots work only on Linux and Windows.".to_owned())
+}
+
+/// 32-bit little-endian pixels (blue, green, red, unused), as X11 and Windows
+/// bitmaps give them, as opaque RGBA.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+fn bgrx_to_rgba(data: &[u8]) -> Vec<u8> {
+	let (pixels, _) = data.as_chunks::<4>();
+	pixels
+		.iter()
+		.flat_map(|[b, g, r, _]| [*r, *g, *b, 255])
+		.collect()
+}
+
+#[test]
+fn converts_desktop_pixels_to_opaque_rgba() {
+	assert_eq!(
+		bgrx_to_rgba(&[1, 2, 3, 0, 4, 5, 6, 9]),
+		[3, 2, 1, 255, 6, 5, 4, 255]
+	);
 }
 
 /// The screenshot as a JPEG for the model, with its caption, or why there is none.
@@ -1133,7 +1155,7 @@ async fn ask(
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
-		if settings.screenshot && cfg!(target_os = "linux") {
+		if settings.screenshot && cfg!(any(target_os = "linux", windows)) {
 			request = request.tool(screenshot_tool());
 		}
 		if settings.fetch_pages {
