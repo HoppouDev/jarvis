@@ -2,14 +2,14 @@
 
 Rust 2024 workspace for Jarvis, the spoken assistant poibox embeds: answers on
 any OpenAI-compatible chat API through rig, VRChat avatar and OSC tools, web
-search, memory, and a VR view. `README.md` is for users of the library; keep
-developer notes here and in each crate's `AGENTS.md`.
+search, memory, and a screenshot tool. `README.md` is for users of the
+library; keep developer notes here and in each crate's `AGENTS.md`.
 
 ## Crates
 
 - [jarvis](crates/jarvis/AGENTS.md): the assistant, its tools and memory
 - [jarvis_vr_capture](crates/jarvis_vr_capture/AGENTS.md): OpenXR layer that
-  copies the left eye for the `view_vr` tool (Linux)
+  copies the left eye for the `screenshot` tool (Linux)
 
 ## Host apps
 

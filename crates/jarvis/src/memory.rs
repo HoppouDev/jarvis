@@ -7,13 +7,16 @@ use std::path::PathBuf;
 use anyhow::Context;
 use rig_core::catalog::ModelSpec;
 use rig_core::completion::Message;
+use rig_core::completion::message::UserContent;
 use rig_core::conversation::Conversation;
 use rig_core::providers::registry::{Format, ProviderId};
 use rig_memory::{DirStore, SummaryState};
 
-use crate::Settings;
+use crate::{Exchange, History, Settings};
 
 const LOG: &str = "jarvis";
+/// Beside the saved conversation: each answer's actions, which the model never sees.
+const ACTIONS: &str = "actions.json";
 /// Estimated tokens of history that trigger a compaction. Exchanges are tiny (only
 /// final questions and answers are kept), so this is dozens of them.
 pub(crate) const COMPACT_AT: u64 = 4000;
@@ -27,6 +30,9 @@ pub(crate) struct Memory {
 	/// The saved session, opened when memory is first on.
 	store: Option<DirStore>,
 	dir: Option<PathBuf>,
+	/// What was done for each answer, for hosts to show again (`history`); matched
+	/// to the conversation by question and answer, so compaction needs no bookkeeping.
+	actions: Vec<Exchange>,
 }
 
 impl Memory {
@@ -35,6 +41,7 @@ impl Memory {
 			conversation: Conversation::new(),
 			store: None,
 			dir,
+			actions: Vec::new(),
 		}
 	}
 
@@ -49,6 +56,59 @@ impl Memory {
 			.iter()
 			.map(|message| Message::clone(message))
 			.collect()
+	}
+
+	/// The conversation for a host to show: summaries at the front are only counted,
+	/// then questions and answers alternate, each with the actions taken for it.
+	pub fn history(&self) -> History {
+		let (summarized, pairs) = self.pairs();
+		let exchanges = pairs
+			.into_iter()
+			.map(|(question, answer)| {
+				let actions = self
+					.actions
+					.iter()
+					.rev()
+					.find(|done| done.question == question && done.answer == answer)
+					.map(|done| done.actions.clone())
+					.unwrap_or_default();
+				Exchange {
+					question,
+					answer,
+					actions,
+				}
+			})
+			.collect();
+		History {
+			summarized,
+			exchanges,
+		}
+	}
+
+	/// Whether summaries lead the conversation, and its questions and answers after them.
+	fn pairs(&self) -> (bool, Vec<(String, String)>) {
+		let summaries = rig_memory::summarized_prefix(&self.conversation);
+		let text = |message: &Message| match message {
+			Message::User { content } => content
+				.iter()
+				.filter_map(|part| match part {
+					UserContent::Text(text) => Some(text.text.as_str()),
+					_ => None,
+				})
+				.collect::<Vec<_>>()
+				.join("\n"),
+			Message::Assistant(answer) => answer.text(),
+			Message::System { content } => content.clone(),
+		};
+		let messages = self.conversation.messages();
+		let pairs = messages[summaries.min(messages.len())..]
+			.chunks(2)
+			.filter_map(|pair| match pair {
+				[question, answer] => Some((text(question), text(answer))),
+				_ => None,
+			})
+			.collect();
+		(summaries > 0, pairs)
 	}
 
 	/// Opens and loads the saved conversation the first time memory is on; anything
@@ -73,27 +133,61 @@ impl Memory {
 			saved.push(Message::clone(message));
 		}
 		self.conversation = saved;
+		// A missing or unreadable file only loses what is shown again, never the answers.
+		let mut actions: Vec<Exchange> = std::fs::read(dir.join(ACTIONS))
+			.ok()
+			.and_then(|bytes| serde_json::from_slice(&bytes).ok())
+			.unwrap_or_default();
+		actions.append(&mut self.actions);
+		self.actions = actions;
 		self.store = Some(store);
 		Ok(())
 	}
 
-	pub fn push(&mut self, question: &str, answer: &str) {
+	pub fn push(&mut self, question: &str, answer: &str, actions: Vec<String>) {
 		self.conversation.push(Message::user(question));
 		self.conversation.push(Message::assistant(answer));
+		if !actions.is_empty() {
+			self.actions.push(Exchange {
+				question: question.to_owned(),
+				answer: answer.to_owned(),
+				actions,
+			});
+		}
 	}
 
 	/// Saves unsaved changes when memory is on (loaded).
 	pub fn save(&mut self) -> anyhow::Result<()> {
 		if let Some(store) = &self.store {
 			rig_memory::save(store, LOG, &mut self.conversation)?;
+			// Only exchanges still in the conversation, so summarized ones drop out.
+			let (_, pairs) = self.pairs();
+			self.actions.retain(|done| {
+				pairs
+					.iter()
+					.any(|(q, a)| *q == done.question && *a == done.answer)
+			});
+			if let Some(dir) = &self.dir {
+				let partial = dir.join(format!("{ACTIONS}.part"));
+				std::fs::write(&partial, serde_json::to_vec(&self.actions)?)?;
+				std::fs::rename(&partial, dir.join(ACTIONS))?;
+			}
 		}
 		Ok(())
+	}
+
+	/// Forgets this run's conversation, leaving any saved session on disk.
+	pub fn clear(&mut self) {
+		self.conversation = Conversation::new();
+		self.store = None;
+		self.actions.clear();
 	}
 
 	/// Forgets everything, the saved session included.
 	pub fn forget(&mut self) -> std::io::Result<()> {
 		self.conversation = Conversation::new();
 		self.store = None;
+		self.actions.clear();
 		match self.dir.as_ref().map(std::fs::remove_dir_all) {
 			Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
 			_ => Ok(()),
@@ -153,7 +247,11 @@ fn remembers_between_runs_and_summarizes_old_exchanges() {
 	memory.load().unwrap();
 	let long = "word ".repeat(400);
 	for i in 0..10 {
-		memory.push(&format!("question {i} {long}"), &format!("answer {i}"));
+		memory.push(
+			&format!("question {i} {long}"),
+			&format!("answer {i}"),
+			vec![format!("current_time: ok {i}")],
+		);
 		memory.save().unwrap();
 	}
 	assert!(memory.needs_compaction());
@@ -174,6 +272,17 @@ fn remembers_between_runs_and_summarizes_old_exchanges() {
 		.unwrap();
 	let messages = resumed.messages();
 	assert_eq!(messages.len(), 1 + KEEP_MESSAGES);
+	let history = resumed.history();
+	assert!(history.summarized);
+	assert_eq!(history.exchanges.len(), KEEP_MESSAGES / 2);
+	assert!(history.exchanges[0].question.starts_with("question 6"));
+	assert_eq!(history.exchanges[0].answer, "answer 6");
+	assert_eq!(history.exchanges[0].actions, ["current_time: ok 6"]);
+	// Actions come back from disk too, and summarized exchanges' are dropped.
+	let mut again = Memory::new(Some(dir.clone()));
+	again.load().unwrap();
+	assert_eq!(again.history(), history);
+	assert_eq!(again.actions.len(), KEEP_MESSAGES / 2);
 	assert!(format!("{:?}", messages[0]).contains("The user is Hoppou."));
 	assert!(format!("{:?}", messages[1]).contains("question 6"));
 	assert!(!resumed.needs_compaction());

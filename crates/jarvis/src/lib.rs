@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 
+#[cfg(target_os = "linux")]
+mod desktop;
 mod fetch;
 mod memory;
 use rig_core::completion::message::{
@@ -57,8 +59,10 @@ const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
 	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs.";
 
-/// Where to reach the model; snapshot by each question.
-#[derive(Clone, Default)]
+/// Where to reach the model; snapshot by each question. [`Settings::load`] and
+/// [`Settings::save`] keep it in `<config dir>/poibox/jarvis.toml`, without the key.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default = "Settings::saved_defaults")]
 pub struct Settings {
 	pub base_url: String,
 	pub model: String,
@@ -72,9 +76,16 @@ pub struct Settings {
 	pub osc_tools: bool,
 	/// Keep the conversation between runs; without it, it lasts until the app closes.
 	pub memory: bool,
-	/// Offer the tool that looks through the user's left eye (Linux, needs the
-	/// `jarvis_vr_capture` OpenXR layer installed and the VR app restarted).
-	pub vr_view: bool,
+	/// Offer the screenshot tool (Linux): the user's left eye in VR, through the
+	/// `jarvis_vr_capture` OpenXR layer (installed, and VRChat restarted since), or
+	/// VRChat's window in desktop mode.
+	pub screenshot: bool,
+	/// Reasoning effort: empty for the model's default, `"off"` to turn reasoning off
+	/// (refused by models whose [`Reasoning::mandatory`] is set), or one of the
+	/// model's [`Reasoning::efforts`].
+	pub reasoning: String,
+	/// Never written to the config file: [`load_key`] and [`save_key`] keep it apart.
+	#[serde(skip)]
 	pub key: String,
 }
 
@@ -114,12 +125,31 @@ pub fn is_openrouter(base_url: &str) -> bool {
 	base_url.contains("openrouter.ai")
 }
 
-/// A model the API lists, with the limits it reports.
-#[derive(Clone, Debug, PartialEq)]
+/// A model the API lists, with the limits and parameters it reports.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelInfo {
 	pub id: String,
+	/// A display name, where the API gives one.
+	pub name: Option<String>,
 	pub context: Option<u32>,
 	pub max_output: Option<u32>,
+	/// Request parameters the model accepts (OpenRouter's `supported_parameters`,
+	/// such as `tools` or `reasoning`); empty when the API doesn't say.
+	pub parameters: Vec<String>,
+	/// How the model reasons, where the API says (OpenRouter does).
+	pub reasoning: Option<Reasoning>,
+}
+
+/// A model's reasoning options, for [`Settings::reasoning`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reasoning {
+	/// Reasoning can't be turned off.
+	pub mandatory: bool,
+	/// The model reasons when the request doesn't say.
+	pub default_enabled: bool,
+	/// Accepted efforts, as the API lists them (such as `high`, `low`).
+	pub efforts: Vec<String>,
+	pub default_effort: Option<String>,
 }
 
 /// The models served at the configured base URL; blocks, so call off the UI thread.
@@ -127,22 +157,107 @@ pub fn models(settings: &Settings) -> anyhow::Result<Vec<ModelInfo>> {
 	runtime()?.block_on(fetch_models(settings))
 }
 
+/// Read directly rather than through rig, whose listing drops the parameters
+/// and reasoning options.
 async fn fetch_models(settings: &Settings) -> anyhow::Result<Vec<ModelInfo>> {
-	let mut models: Vec<_> = settings
-		.client()
-		.list_models()
+	let url = format!("{}/models", settings.base_url.trim_end_matches('/'));
+	let mut request = reqwest::Client::new()
+		.get(url)
+		.timeout(Duration::from_secs(20));
+	if !settings.key.is_empty() {
+		request = request.bearer_auth(&settings.key);
+	}
+	let body = request
+		.send()
 		.await
+		.and_then(reqwest::Response::error_for_status)
 		.context("Could not list models")?
-		.data
+		.bytes()
+		.await
+		.context("Could not list models")?;
+	let listing = serde_json::from_slice(&body).context("The model list is not JSON")?;
+	Ok(parse_models(&listing))
+}
+
+/// The `{"data": [...]}` model listing, sorted by id. Context and output limits
+/// are read as rig reads them, so `ask`'s `max_tokens` doesn't change.
+fn parse_models(listing: &serde_json::Value) -> Vec<ModelInfo> {
+	let number = |value: &serde_json::Value| value.as_u64().and_then(|n| u32::try_from(n).ok());
+	let strings = |value: &serde_json::Value| -> Vec<String> {
+		value
+			.as_array()
+			.into_iter()
+			.flatten()
+			.filter_map(|s| s.as_str().map(str::to_owned))
+			.collect()
+	};
+	let mut models: Vec<_> = listing["data"]
+		.as_array()
 		.into_iter()
-		.map(|model| ModelInfo {
-			id: model.id,
-			context: model.context_length,
-			max_output: model.max_output_tokens,
+		.flatten()
+		.filter_map(|model| {
+			Some(ModelInfo {
+				id: model["id"].as_str()?.to_owned(),
+				name: model["name"].as_str().map(str::to_owned),
+				context: number(&model["context_window"])
+					.or_else(|| number(&model["context_length"]))
+					.or_else(|| number(&model["max_context_length"])),
+				max_output: number(&model["max_completion_tokens"])
+					.or_else(|| number(&model["top_provider"]["max_completion_tokens"])),
+				parameters: strings(&model["supported_parameters"]),
+				reasoning: model["reasoning"].as_object().map(|r| Reasoning {
+					mandatory: r.get("mandatory").and_then(|v| v.as_bool()) == Some(true),
+					default_enabled: r.get("default_enabled").and_then(|v| v.as_bool())
+						== Some(true),
+					efforts: r.get("supported_efforts").map(strings).unwrap_or_default(),
+					default_effort: r
+						.get("default_effort")
+						.and_then(|v| v.as_str())
+						.map(str::to_owned),
+				}),
+			})
 		})
 		.collect();
 	models.sort_by(|a, b| a.id.cmp(&b.id));
-	Ok(models)
+	models
+}
+
+#[test]
+fn reads_reasoning_options_and_parameters_from_the_model_list() {
+	let listing = serde_json::json!({"data": [
+		{"id": "z/b", "name": "B", "context_length": 1000,
+		 "top_provider": {"max_completion_tokens": 200},
+		 "supported_parameters": ["tools", "reasoning"],
+		 "reasoning": {"mandatory": true, "default_enabled": true,
+			"supported_efforts": ["max", "high", "low"], "default_effort": "max"}},
+		{"id": "a/a", "max_completion_tokens": 50, "context_window": 9},
+		{"name": "no id"}
+	]});
+	let models = parse_models(&listing);
+	assert_eq!(
+		models,
+		vec![
+			ModelInfo {
+				id: "a/a".into(),
+				context: Some(9),
+				max_output: Some(50),
+				..ModelInfo::default()
+			},
+			ModelInfo {
+				id: "z/b".into(),
+				name: Some("B".into()),
+				context: Some(1000),
+				max_output: Some(200),
+				parameters: vec!["tools".into(), "reasoning".into()],
+				reasoning: Some(Reasoning {
+					mandatory: true,
+					default_enabled: true,
+					efforts: vec!["max".into(), "high".into(), "low".into()],
+					default_effort: Some("max".into()),
+				}),
+			},
+		]
+	);
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -190,9 +305,33 @@ pub fn correct_command(text: &str) -> Option<String> {
 
 type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 
+/// Called on Jarvis's thread with one line per action taken while answering: each
+/// tool call (`name key=value…: outcome`), OpenRouter web searches and size changes.
+pub type Activity = Box<dyn Fn(String) + Send>;
+
+/// The conversation so far, for a host to show after a restart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+	/// Older exchanges were folded into a summary the model sees but no host shows.
+	pub summarized: bool,
+	/// The questions and answers kept word for word, oldest first.
+	pub exchanges: Vec<Exchange>,
+}
+
+/// A question, its answer, and the actions taken for it (as [`Activity`] reported
+/// them; kept beside memory for showing again, never sent to the model).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Exchange {
+	pub question: String,
+	pub answer: String,
+	pub actions: Vec<String>,
+}
+
 enum Job {
-	Ask(Settings, String, Reply),
+	Ask(Settings, String, Activity, Reply),
 	Forget,
+	Clear,
+	History(bool, Box<dyn FnOnce(History) + Send>),
 }
 
 /// Answers questions one at a time on its own thread, remembering the conversation.
@@ -210,24 +349,51 @@ impl Jarvis {
 				Err(error) => return tracing::error!("Jarvis could not start: {error}"),
 			};
 			let mut memory = memory::Memory::new(memory::Memory::default_dir());
-			// The output limit the API reported for the last model, so it isn't refetched.
-			let mut limits: Option<(String, String, Option<u32>)> = None;
+			// The last model's entry in the API's list (limits, reasoning options), so it
+			// isn't refetched; `None` inside when the list failed or lacks the model.
+			let mut listed: Option<(String, String, Option<ModelInfo>)> = None;
+			// The API and model the conversation so far was had with.
+			let mut talked_with = None;
 			for job in rx {
-				let (settings, question, reply) = match job {
-					Job::Ask(settings, question, reply) => (settings, question, reply),
+				let (mut settings, question, activity, reply) = match job {
+					Job::Ask(settings, question, activity, reply) => {
+						(settings, question, activity, reply)
+					}
 					Job::Forget => {
 						if let Err(error) = memory.forget() {
 							tracing::warn!("Jarvis could not forget: {error}");
 						}
 						continue;
 					}
+					Job::Clear => {
+						memory.clear();
+						continue;
+					}
+					Job::History(saved, reply) => {
+						if saved && let Err(error) = memory.load() {
+							tracing::warn!("Jarvis's memory could not load: {error:#}");
+						}
+						reply(memory.history());
+						continue;
+					}
 				};
 				if let Some(delta) = size_command(&question) {
 					reply(match osc.as_deref() {
-						Some(osc) => runtime.block_on(resize(osc, delta)),
+						Some(osc) => runtime.block_on(resize(osc, delta, &activity)),
 						None => Err(anyhow::anyhow!("OSC is not running")),
 					});
 					continue;
+				}
+				if switched_model(&mut talked_with, &settings) {
+					// A new model starts clean: no history, so no stale prompt-cache prefix,
+					// and its own limits. The saved session goes only when memory is on,
+					// or it would come back on the next start; off, it isn't this host's.
+					if !settings.memory {
+						memory.clear();
+					} else if let Err(error) = memory.forget() {
+						tracing::warn!("Jarvis could not forget: {error}");
+					}
+					listed = None;
 				}
 				if settings.memory
 					&& let Err(error) = memory.load()
@@ -235,25 +401,40 @@ impl Jarvis {
 					tracing::warn!("Jarvis's memory could not load: {error:#}");
 				}
 				let history = memory.messages();
+				// The host hears each action as it happens; memory keeps them with the answer.
+				let actions = std::cell::RefCell::new(Vec::new());
+				let record = |line: String| {
+					actions.borrow_mut().push(line.clone());
+					activity(line);
+				};
 				let answer = runtime.block_on(async {
 					let key = (settings.base_url.clone(), settings.model.clone());
-					if limits
+					if listed
 						.as_ref()
 						.is_none_or(|(url, model, _)| (url, model) != (&key.0, &key.1))
 					{
-						let max_output = fetch_models(&settings)
+						let model = fetch_models(&settings)
 							.await
 							.ok()
-							.and_then(|models| models.into_iter().find(|m| m.id == settings.model))
-							.and_then(|model| model.max_output);
-						limits = Some((key.0, key.1, max_output));
+							.and_then(|models| models.into_iter().find(|m| m.id == settings.model));
+						listed = Some((key.0, key.1, model));
 					}
-					let max_output = limits.as_ref().and_then(|(_, _, max)| *max);
-					ask(&settings, osc.as_deref(), &history, &question, max_output).await
+					let model = listed.as_ref().and_then(|(_, _, model)| model.as_ref());
+					settings.reasoning = supported_reasoning(&settings.reasoning, model);
+					let max_output = model.and_then(|model| model.max_output);
+					ask(
+						&settings,
+						osc.as_deref(),
+						&history,
+						&question,
+						max_output,
+						&record,
+					)
+					.await
 				});
 				let answered = answer.is_ok();
 				if let Ok(text) = &answer {
-					memory.push(&question, text);
+					memory.push(&question, text, actions.take());
 					if let Err(error) = memory.save() {
 						tracing::warn!("Jarvis's memory could not be saved: {error:#}");
 					}
@@ -272,14 +453,70 @@ impl Jarvis {
 	}
 
 	/// Asks `question`; `reply` runs on Jarvis's thread with the answer or error.
+	/// A different base URL or model than the last question's first forgets the
+	/// conversation: as [`Jarvis::forget`] does with memory on, and only this
+	/// run's with it off.
 	pub fn ask(&self, settings: Settings, question: &str, reply: Reply) {
-		let _ = self.tx.send(Job::Ask(settings, question.to_owned(), reply));
+		self.ask_with_activity(settings, question, Box::new(|_| {}), reply);
+	}
+
+	/// [`Jarvis::ask`], with `activity` told about each action taken while answering.
+	pub fn ask_with_activity(
+		&self,
+		settings: Settings,
+		question: &str,
+		activity: Activity,
+		reply: Reply,
+	) {
+		let _ = self
+			.tx
+			.send(Job::Ask(settings, question.to_owned(), activity, reply));
+	}
+
+	/// Sends `reply` the conversation so far. With `saved` (memory on) that includes
+	/// the one kept from earlier runs, loaded as the next question would load it.
+	pub fn history(&self, saved: bool, reply: Box<dyn FnOnce(History) + Send>) {
+		let _ = self.tx.send(Job::History(saved, reply));
+	}
+
+	/// Forgets this run's conversation but keeps the one saved between runs.
+	pub fn clear(&self) {
+		let _ = self.tx.send(Job::Clear);
 	}
 
 	/// Forgets the conversation, including the one saved between runs.
 	pub fn forget(&self) {
 		let _ = self.tx.send(Job::Forget);
 	}
+}
+
+/// Whether `settings` names a different API or model than the last question, which
+/// it then records. The first question is no switch, so saved memory survives a
+/// restart.
+fn switched_model(last: &mut Option<(String, String)>, settings: &Settings) -> bool {
+	let current = (settings.base_url.clone(), settings.model.clone());
+	let switched = last.as_ref().is_some_and(|last| *last != current);
+	*last = Some(current);
+	switched
+}
+
+#[test]
+fn only_a_different_api_or_model_counts_as_a_switch() {
+	let settings = |base_url: &str, model: &str, nitro: bool| Settings {
+		base_url: base_url.into(),
+		model: model.into(),
+		nitro,
+		..Settings::default()
+	};
+	let mut last = None;
+	assert!(!switched_model(&mut last, &settings("a", "m", false)));
+	assert!(
+		!switched_model(&mut last, &settings("a", "m", true)),
+		"routing isn't a model"
+	);
+	assert!(switched_model(&mut last, &settings("a", "n", false)));
+	assert!(switched_model(&mut last, &settings("b", "n", false)));
+	assert!(!switched_model(&mut last, &settings("b", "n", false)));
 }
 
 /// Model rounds per question: answers, or tool calls followed by an answer.
@@ -301,14 +538,14 @@ fn fetch_tool() -> ToolDefinition {
 
 const FETCH_TOOL: &str = "fetch_page";
 const TIME_TOOL: &str = "current_time";
-const VIEW_TOOL: &str = "view_vr";
+const SCREENSHOT_TOOL: &str = "screenshot";
 
-fn view_tool() -> ToolDefinition {
+fn screenshot_tool() -> ToolDefinition {
 	ToolDefinition::new(
-		ToolName::new(VIEW_TOOL).expect("non-empty tool name"),
-		"See what the user sees in VR right now: an image of their left eye's view. Use \
-		 it when a question is about what they are looking at, such as what something is \
-		 or what a sign says.",
+		ToolName::new(SCREENSHOT_TOOL).expect("non-empty tool name"),
+		"See what the user sees in VRChat right now: their left eye's view in VR, or the \
+		 game window in desktop mode. Use it when a question is about what they are \
+		 looking at, such as what something is or what a sign says.",
 		serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
 	)
 }
@@ -316,13 +553,25 @@ fn view_tool() -> ToolDefinition {
 /// The longest side sent to the model: enough to read signs, and few image tokens.
 const VIEW_SIZE: u32 = 1024;
 
-/// The user's left eye as a JPEG for the model, or why there is none. Blocks.
-fn eye_jpeg() -> Result<Vec<u8>, String> {
-	let frame = jarvis_vr_capture::request(Duration::from_secs(3))?;
-	let (width, height) = (frame.width, frame.height);
-	let pixels = frame.into_rgba()?;
-	let image =
-		image::RgbaImage::from_raw(width, height, pixels).ok_or("The eye image is damaged.")?;
+/// What the user sees, with a caption for the model: the left eye while a VR app
+/// draws through the capture layer, else VRChat's desktop window. Blocks.
+fn screenshot() -> Result<(&'static str, image::RgbaImage), String> {
+	if jarvis_vr_capture::vr_active() {
+		let frame = jarvis_vr_capture::request(Duration::from_secs(3))?;
+		let (width, height) = (frame.width, frame.height);
+		let image = image::RgbaImage::from_raw(width, height, frame.into_rgba()?)
+			.ok_or("The eye image is damaged.")?;
+		return Ok(("The user's left eye in VR, now:", image));
+	}
+	#[cfg(target_os = "linux")]
+	return Ok(("VRChat's window on the desktop, now:", desktop::capture()?));
+	#[cfg(not(target_os = "linux"))]
+	Err("Screenshots work only on Linux.".to_owned())
+}
+
+/// The screenshot as a JPEG for the model, with its caption, or why there is none.
+fn screenshot_jpeg() -> Result<(&'static str, Vec<u8>), String> {
+	let (caption, image) = screenshot()?;
 	let small = image::DynamicImage::ImageRgba8(image)
 		.thumbnail(VIEW_SIZE, VIEW_SIZE)
 		.to_rgb8();
@@ -330,16 +579,16 @@ fn eye_jpeg() -> Result<Vec<u8>, String> {
 	image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
 		.encode_image(&small)
 		.map_err(|e| e.to_string())?;
-	Ok(jpeg)
+	Ok((caption, jpeg))
 }
 
-/// The view tool's result: the image, or the reason as text.
-async fn view_result() -> Vec<ToolResultContent> {
+/// The screenshot tool's result: the image, or the reason as text.
+async fn screenshot_result() -> Vec<ToolResultContent> {
 	use base64::Engine as _;
 	use rig_core::completion::message::{DocumentSourceKind, Image, ImageMediaType};
-	match tokio::task::spawn_blocking(eye_jpeg).await {
-		Ok(Ok(jpeg)) => vec![
-			ToolResultContent::text("The user's left eye, now:"),
+	match tokio::task::spawn_blocking(screenshot_jpeg).await {
+		Ok(Ok((caption, jpeg))) => vec![
+			ToolResultContent::text(caption),
 			ToolResultContent::Image(Image {
 				data: DocumentSourceKind::base64(
 					base64::engine::general_purpose::STANDARD.encode(jpeg),
@@ -553,16 +802,19 @@ fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
 	Ok(target)
 }
 
-async fn resize(osc: &dyn Osc, delta: f32) -> anyhow::Result<String> {
+async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(String)) -> anyhow::Result<String> {
 	let listing = osc.query("/avatar").await.map_err(anyhow::Error::msg)?;
 	let target = match resized_height(&listing, delta) {
 		Ok(target) => target,
 		// A refusal is the answer, spoken like any other.
 		Err(why) => return Ok(why),
 	};
-	osc.send("/avatar/eyeheight", OscValue::Float(target))
-		.await
-		.map_err(anyhow::Error::msg)?;
+	let sent = osc.send("/avatar/eyeheight", OscValue::Float(target)).await;
+	activity(format!(
+		"resize /avatar/eyeheight={target:.2}: {}",
+		sent.as_ref().err().map_or("ok", String::as_str)
+	));
+	sent.map_err(anyhow::Error::msg)?;
 	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
 	Ok(format!("{verb} to {target:.1} meters."))
 }
@@ -857,6 +1109,7 @@ async fn ask(
 	history: &[Message],
 	question: &str,
 	max_output: Option<u32>,
+	activity: &dyn Fn(String),
 ) -> anyhow::Result<String> {
 	anyhow::ensure!(
 		!settings.key.is_empty(),
@@ -880,8 +1133,8 @@ async fn ask(
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
-		if settings.vr_view && cfg!(target_os = "linux") {
-			request = request.tool(view_tool());
+		if settings.screenshot && cfg!(target_os = "linux") {
+			request = request.tool(screenshot_tool());
 		}
 		if settings.fetch_pages {
 			request = request.tool(fetch_tool());
@@ -905,6 +1158,22 @@ async fn ask(
 				}]),
 			);
 		}
+		match settings.reasoning.as_str() {
+			"" => {}
+			// OpenRouter's unified `reasoning` object; other APIs take OpenAI's field.
+			"off" if is_openrouter(&settings.base_url) => {
+				extra.insert("reasoning".into(), serde_json::json!({"enabled": false}));
+			}
+			effort if is_openrouter(&settings.base_url) => {
+				extra.insert("reasoning".into(), serde_json::json!({"effort": effort}));
+			}
+			"off" => {
+				extra.insert("reasoning_effort".into(), "none".into());
+			}
+			effort => {
+				extra.insert("reasoning_effort".into(), effort.into());
+			}
+		}
 		if settings.marks_cache() {
 			// The preamble, tools and history repeat each round and question; a cached
 			// prefix is billed at a fraction of its input price.
@@ -919,6 +1188,9 @@ async fn ask(
 		let response = tokio::time::timeout(Duration::from_secs(60), model.call(request))
 			.await
 			.context("Jarvis timed out")??;
+		if let Some(searches) = web_searches(&response.raw) {
+			activity(searches);
+		}
 		let calls: Vec<_> = response
 			.choice
 			.iter()
@@ -940,15 +1212,16 @@ async fn ask(
 		}
 		let mut results = Vec::new();
 		for call in &calls {
-			if call.function.name == VIEW_TOOL {
-				let content = view_result().await;
-				if let Some(why) = content
-					.iter()
-					.find_map(|part| part.as_text())
-					.filter(|t| t.starts_with("Could not"))
-				{
-					last_failure = Some(why.to_owned());
+			let described = describe_call(&call.function.name, &call.function.arguments);
+			if call.function.name == SCREENSHOT_TOOL {
+				let content = screenshot_result().await;
+				let text = content.iter().find_map(|part| part.as_text()).unwrap_or("");
+				let failed = text.starts_with("Could not");
+				if failed {
+					last_failure = Some(text.to_owned());
 				}
+				// The caption names what was seen ("The user's left eye in VR, now:").
+				activity(format!("{described}: {}", text.trim_end_matches(", now:")));
 				results.push(call.result(content));
 				continue;
 			}
@@ -956,15 +1229,249 @@ async fn ask(
 			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc))
 				.await
 				.unwrap_or_else(|_| "The tool took too long and was stopped.".to_owned());
-			if text.starts_with("Could not") || text.starts_with("Missing") {
+			let failed = ["Could not", "Missing", "The tool took too long"]
+				.iter()
+				.any(|start| text.starts_with(start));
+			if failed {
 				last_failure = Some(text.clone());
 			}
+			activity(format!(
+				"{described}: {}",
+				if failed { text.as_str() } else { "ok" }
+			));
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
 		turns.push(Message::from(response.choice.clone()));
 		turns.push(Message::tool_results(results));
 	}
 	anyhow::bail!("Jarvis kept using tools without answering")
+}
+
+/// A tool call for the activity: its name, then each argument as `key=value`.
+fn describe_call(name: &str, arguments: &serde_json::Map<String, serde_json::Value>) -> String {
+	let mut line = name.to_owned();
+	for (key, value) in arguments {
+		match value {
+			serde_json::Value::String(text) => line.push_str(&format!(" {key}={text}")),
+			other => line.push_str(&format!(" {key}={other}")),
+		}
+	}
+	line
+}
+
+/// OpenRouter's web searches in one response, for the activity: the sites its
+/// citations name, or `None` when it didn't search. The query isn't reported.
+fn web_searches(raw: &serde_json::Value) -> Option<String> {
+	let count = raw["usage"]["server_tool_use"]["web_search_requests"]
+		.as_u64()
+		.unwrap_or(0);
+	let mut sites: Vec<&str> = Vec::new();
+	for citation in raw["choices"][0]["message"]["annotations"]
+		.as_array()
+		.into_iter()
+		.flatten()
+	{
+		let host = citation["url_citation"]["url"]
+			.as_str()
+			.and_then(|url| url.split("://").nth(1))
+			.and_then(|rest| rest.split('/').next())
+			.filter(|host| !host.is_empty());
+		if let Some(host) = host.filter(|host| !sites.contains(host)) {
+			sites.push(host);
+		}
+	}
+	if count == 0 && sites.is_empty() {
+		return None;
+	}
+	let times = if count > 1 {
+		format!(" x{count}")
+	} else {
+		String::new()
+	};
+	let found = if sites.is_empty() {
+		"no sources cited".to_owned()
+	} else {
+		sites.join(", ")
+	};
+	Some(format!("web_search{times}: {found}"))
+}
+
+#[test]
+fn describes_tool_calls_and_web_searches_for_the_activity() {
+	let arguments = serde_json::json!({"address": "/input/Jump", "value": true});
+	assert_eq!(
+		describe_call("osc_send", arguments.as_object().unwrap()),
+		"osc_send address=/input/Jump value=true"
+	);
+	assert_eq!(
+		describe_call("current_time", &serde_json::Map::new()),
+		"current_time"
+	);
+	let raw = serde_json::json!({
+		"usage": {"server_tool_use": {"web_search_requests": 2}},
+		"choices": [{"message": {"annotations": [
+			{"type": "url_citation", "url_citation": {"url": "https://a.com/x"}},
+			{"type": "url_citation", "url_citation": {"url": "https://b.org"}},
+			{"type": "url_citation", "url_citation": {"url": "https://a.com/y"}}
+		]}}]
+	});
+	assert_eq!(
+		web_searches(&raw).as_deref(),
+		Some("web_search x2: a.com, b.org")
+	);
+	assert_eq!(
+		web_searches(&serde_json::json!({"choices": [{"message": {}}]})),
+		None
+	);
+}
+
+/// The reasoning effort to send: `wanted` when the model's listing allows it, else
+/// empty (the model's default), so a choice left over from another model can't
+/// make every request fail. Models the list lacks, and lists that say nothing about
+/// parameters (most non-OpenRouter APIs), get `wanted` as it is.
+fn supported_reasoning(wanted: &str, model: Option<&ModelInfo>) -> String {
+	let allowed = match (wanted, model) {
+		("", _) | (_, None) => true,
+		("off", Some(model)) => model.reasoning.as_ref().map_or_else(
+			|| model.parameters.is_empty() || model.parameters.iter().any(|p| p == "reasoning"),
+			|reasoning| !reasoning.mandatory,
+		),
+		(effort, Some(model)) => model.reasoning.as_ref().map_or_else(
+			|| {
+				model.parameters.is_empty()
+					|| model.parameters.iter().any(|p| p.starts_with("reasoning"))
+			},
+			|reasoning| reasoning.efforts.iter().any(|e| e == effort),
+		),
+	};
+	if !allowed {
+		tracing::info!(
+			"{} doesn't take reasoning \"{wanted}\"; using its default",
+			model.map_or("", |m| &m.id)
+		);
+		return String::new();
+	}
+	wanted.to_owned()
+}
+
+#[test]
+fn drops_reasoning_the_model_does_not_list() {
+	let glm = ModelInfo {
+		id: "glm".into(),
+		parameters: vec!["reasoning".into()],
+		reasoning: Some(Reasoning {
+			mandatory: true,
+			efforts: vec!["max".into(), "low".into()],
+			..Reasoning::default()
+		}),
+		..ModelInfo::default()
+	};
+	assert_eq!(supported_reasoning("low", Some(&glm)), "low");
+	assert_eq!(supported_reasoning("high", Some(&glm)), "");
+	assert_eq!(supported_reasoning("off", Some(&glm)), "", "mandatory");
+	let plain = ModelInfo {
+		parameters: vec!["tools".into()],
+		..ModelInfo::default()
+	};
+	assert_eq!(supported_reasoning("low", Some(&plain)), "");
+	// Lists that say nothing, and models they lack, are trusted.
+	assert_eq!(
+		supported_reasoning("low", Some(&ModelInfo::default())),
+		"low"
+	);
+	assert_eq!(supported_reasoning("low", None), "low");
+	assert_eq!(supported_reasoning("", Some(&plain)), "");
+}
+
+impl Settings {
+	/// What a new install starts with, and what a saved file's missing entries
+	/// become. Memory starts off: it keeps spoken questions on disk.
+	pub fn saved_defaults() -> Self {
+		Self {
+			base_url: DEFAULT_BASE_URL.into(),
+			model: DEFAULT_MODEL.into(),
+			nitro: true,
+			web_search: true,
+			fetch_pages: true,
+			osc_tools: true,
+			..Self::default()
+		}
+	}
+
+	/// The saved settings with the saved key, or `None` when nothing is saved yet
+	/// or the file doesn't parse (logged, and moved to `jarvis.toml.bad`).
+	pub fn load() -> Option<Self> {
+		let path = config_path()?;
+		let text = std::fs::read_to_string(&path).ok()?;
+		match Self::from_toml(&text) {
+			Ok(settings) => Some(Self {
+				key: load_key(),
+				..settings
+			}),
+			Err(error) => {
+				// Kept aside, so saving the defaults later doesn't lose what was in it.
+				let backup = path.with_extension("toml.bad");
+				tracing::warn!(
+					"Ignoring unreadable {} (moved to {}): {error}",
+					path.display(),
+					backup.display()
+				);
+				let _ = std::fs::rename(&path, &backup);
+				None
+			}
+		}
+	}
+
+	/// Saves everything but the key, which [`save_key`] stores.
+	pub fn save(&self) -> anyhow::Result<()> {
+		let path = config_path().context("No configuration folder available")?;
+		std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+		// Renamed into place, so a crash mid-write never leaves half a file.
+		let partial = path.with_extension("toml.part");
+		std::fs::write(&partial, toml::to_string(self)?)?;
+		std::fs::rename(&partial, &path)?;
+		Ok(())
+	}
+
+	fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+		toml::from_str(text)
+	}
+}
+
+/// Beside the key, in the folder poibox (the first host) named.
+fn config_path() -> Option<std::path::PathBuf> {
+	Some(dirs::config_dir()?.join("poibox").join("jarvis.toml"))
+}
+
+#[test]
+fn saved_settings_round_trip_without_the_key() {
+	let settings = Settings {
+		model: "z/m".into(),
+		reasoning: "low".into(),
+		screenshot: true,
+		key: "secret".into(),
+		..Settings::saved_defaults()
+	};
+	let text = toml::to_string(&settings).unwrap();
+	assert!(!text.contains("secret") && !text.contains("key"), "{text}");
+	// No `assert_eq!`: `Settings` has no `Debug`, so the key can't be printed.
+	assert!(
+		Settings::from_toml(&text).unwrap()
+			== Settings {
+				key: String::new(),
+				..settings
+			}
+	);
+	// Entries a file doesn't have, such as ones added later, get the defaults.
+	let partial = Settings::from_toml("model = 'z/m'").unwrap();
+	assert!(
+		partial
+			== Settings {
+				model: "z/m".into(),
+				..Settings::saved_defaults()
+			}
+	);
+	assert!(Settings::from_toml("nitro = 'yes'").is_err());
 }
 
 /// The API key lives apart from `config.toml`, readable only by this user.
@@ -1060,7 +1567,7 @@ fn asking_without_a_key_explains_what_is_missing() {
 	};
 	let error = runtime()
 		.unwrap()
-		.block_on(ask(&settings, None, &[], "hello", None))
+		.block_on(ask(&settings, None, &[], "hello", None, &|_| {}))
 		.unwrap_err();
 	assert!(error.to_string().contains("API key"), "{error}");
 }
@@ -1139,7 +1646,14 @@ fn reads_pages_through_the_tool_and_refuses_local_ones() {
 	};
 	let reply = runtime()
 		.unwrap()
-		.block_on(ask(&settings, None, &[], "What's on my router page?", None))
+		.block_on(ask(
+			&settings,
+			None,
+			&[],
+			"What's on my router page?",
+			None,
+			&|_| {},
+		))
 		.unwrap();
 	assert_eq!(reply, "I can't read that page.");
 	let bodies = server.join().unwrap();
@@ -1177,12 +1691,20 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 			fetch_pages: true,
 			osc_tools: false,
 			memory: false,
-			vr_view: false,
+			screenshot: false,
+			reasoning: "low".into(),
 			key: "test-key".into(),
 		};
 		let answer = runtime()
 			.unwrap()
-			.block_on(ask(&settings, None, &[], "Capital of France?", Some(4096)))
+			.block_on(ask(
+				&settings,
+				None,
+				&[],
+				"Capital of France?",
+				Some(4096),
+				&|_| {},
+			))
 			.unwrap();
 		let body: serde_json::Value = serde_json::from_str(&server.join().unwrap()[0]).unwrap();
 		assert_eq!(answer, "Paris.");
@@ -1210,6 +1732,11 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 				"{body}"
 			);
 		}
+		if openrouter {
+			assert_eq!(body["reasoning"]["effort"], "low", "{body}");
+		} else {
+			assert_eq!(body["reasoning_effort"], "low", "{body}");
+		}
 		// Anthropic through OpenRouter caches only when asked.
 		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}
@@ -1233,7 +1760,7 @@ fn the_last_round_forbids_tool_calls_so_the_model_answers() {
 	};
 	let reply = runtime()
 		.unwrap()
-		.block_on(ask(&settings, None, &[], "Go.", None))
+		.block_on(ask(&settings, None, &[], "Go.", None, &|_| {}))
 		.unwrap();
 	assert_eq!(reply, "Done.");
 	let bodies = server.join().unwrap();

@@ -20,9 +20,13 @@ openxr-sys = "0.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rig-core = { version = "0.47.1", default-features = false, features = ["reqwest", "rustls"] }
 rig-memory = { version = "0.47.1", features = ["fs"] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+toml = "1.2.1"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tracing = "0.1.44"
+# Pure Rust X11 client (no libxcb), for desktop-mode screenshots of VRChat's XWayland window.
+x11rb = { version = "0.13.2", default-features = false }
 
 jarvis_vr_capture = { path = "crates/jarvis_vr_capture" }
 

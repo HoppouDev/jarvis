@@ -20,6 +20,12 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `<data dir>/poibox/jarvis-memory` (created 0700) and is saved after each
   answer and compaction; off, it lasts until the app closes and nothing is
   written. Forget removes the folder.
+  Asking with a different base URL or model than the previous question
+  (`switched_model`; nitro doesn't count) forgets first (with memory on the
+  saved session too, off only this run's: `Memory::clear`), and drops the
+  cached output limit: the old history would only be a stale
+  prompt-cache prefix. Only within a run: the first question after start never
+  counts, so saved memory survives restarts.
 - Caching: through OpenRouter, requests carry top-level `cache_control:
   {"type": "ephemeral"}` (`marks_cache`) except for upstreams that cache on
   their own (`openai/`, `deepseek/`, `x-ai/`, `groq/`), as rig's OpenRouter
@@ -37,6 +43,13 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   used for the app's searchable dropdown): `max_output_tokens` caps
   `max_tokens` at 8192 at most, leaving room for reasoning. No sampling
   parameters are sent; some models (Claude Haiku 5.5) reject non-default values.
+- `models()` reads `/models` itself with reqwest, not through rig, whose listing
+  drops OpenRouter's `supported_parameters` (`ModelInfo::parameters`) and
+  `reasoning` block (`Reasoning`: mandatory, default on, supported and default
+  effort). Limits are read as rig read them. `Settings::reasoning` is empty
+  (model default, nothing sent), `off`, or an effort: OpenRouter gets
+  `reasoning: {"effort"}` or `{"enabled": false}`, other APIs
+  `reasoning_effort` (`none` for off). Compaction ignores it.
 - `web_search` offers OpenRouter's `openrouter:web_search` server tool
   (`max_results` 3, `max_uses` 1 per request) through rig's
   `additional_params`, whose `tools` rig appends to the function tools; only
@@ -60,8 +73,16 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
   preserving the wake word and punctuation. Only when Jarvis is enabled;
   never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
-- `vr_view` (Linux) offers `view_vr`: `jarvis_vr_capture::request` (3 s),
-  `into_rgba`, a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
+- `screenshot` (Linux) offers the `screenshot` tool (was `view_vr`; the
+  `Settings` field was `vr_view`). While `jarvis_vr_capture::vr_active()` (the
+  layer touched `vr.alive` in the last 5 s) it asks the layer for the left eye
+  (`request`, 3 s, `into_rgba`); otherwise `desktop.rs` reads VRChat's window
+  over X11 (x11rb, no libxcb): the largest viewable `_NET_CLIENT_LIST` window
+  whose `WM_CLASS` is `steam_app_438100`, `GetImage` in Z format, accepted only
+  as 32-bit little-endian BGRX. Proton runs VRChat under XWayland on Wayland.
+  Not checked live: XWayland may hand a fullscreen Vulkan window's frames
+  straight to the compositor, leaving the X pixmap black or stale. Either image
+  then gets a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
   quality 80, sent as an image part of the tool result (rig sends tool results
   with images as content arrays; OpenRouter passes them to Claude). Failures
   are text. Only questions and answers reach memory, never the image.
@@ -102,6 +123,36 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   plugins adding them.
 - Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
   `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
+- `ask_with_activity` (`ask` passes a no-op) reports each action as one line on
+  the worker thread: tool calls as `name key=value…: ok` or the failure text
+  (`describe_call`), screenshots with their caption, size commands as
+  `resize /avatar/eyeheight=…`, and OpenRouter web searches from the raw
+  response (`web_searches`: `usage.server_tool_use.web_search_requests` and the
+  hosts of `annotations[].url_citation`; the query isn't reported).
+- `Jarvis::history(saved, reply)` sends a `History` for hosts to show after a
+  restart (`Memory::history`): leading summaries only as `summarized`, then the
+  `Exchange`s (question, answer, actions). With `saved` it loads memory as a
+  question would. Actions never reach the model: the worker collects each
+  answer's `Activity` lines and `Memory` keeps them in `actions.json` beside
+  the saved conversation, matched by question and answer text and pruned on
+  save to exchanges still in it (so compaction drops them too). An unreadable
+  file only loses the actions.
+- `Jarvis::clear` forgets this run's conversation but keeps the saved one
+  (`Memory::clear`). Before each question `supported_reasoning` drops an effort
+  the model's listing doesn't accept (not in `efforts`, or `off` when
+  mandatory, or no reasoning parameter at all) so a choice left from another
+  model can't fail every request; unlisted models and lists without parameters
+  keep it.
+- `Settings::load`/`save` keep the settings (serde, TOML) in
+  `<config dir>/poibox/jarvis.toml`, renamed into place. `key` is
+  `#[serde(skip)]`; `load` fills it from `load_key`, and moves a file that
+  doesn't parse to `jarvis.toml.bad` so saving defaults can't lose it.
+  Missing entries take `Settings::saved_defaults()` (OpenRouter, the default
+  model, nitro, search, pages and OSC on; memory and screenshots off), which
+  differ from
+  `Settings::default()` (all empty or off, what tests build on). `Settings` has
+  no `Debug`, so the key can't be printed: tests compare with `assert!(a == b)`.
+  poibox still keeps its own `jarvis_*` entries in its `config.toml`.
 - The API key is never in `config.toml`: `save_key`/`load_key` use
   `<config dir>/poibox/jarvis.key`, created with mode 0600; an empty key deletes
   it. Never log the key.
