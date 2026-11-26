@@ -1,0 +1,14 @@
+[package]
+name = "jarvis_tester"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+eframe.workspace = true
+egui-lucide.workspace = true
+egui_extras.workspace = true
+jarvis.workspace = true
+poibox_osc.workspace = true

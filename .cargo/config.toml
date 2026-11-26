@@ -1,0 +1,3 @@
+# poibox (for the tester's OSC) is a private git dependency; the system git has the SSH keys cargo's own lacks.
+[net]
+git-fetch-with-cli = true

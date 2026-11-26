@@ -10,6 +10,16 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
 - [jarvis](crates/jarvis/AGENTS.md): the assistant, its tools and memory
 - [jarvis_vr_capture](crates/jarvis_vr_capture/AGENTS.md): OpenXR layer that
   copies the left eye for the `screenshot` tool (Linux)
+- `jarvis_tester`: egui window for typing questions to Jarvis
+  (`cargo run -p jarvis_tester`), connected to the running VRChat through
+  poibox's `poibox_osc` (a git dependency, hence `net.git-fetch-with-cli` in
+  `.cargo/config.toml`) and showing every action Jarvis reports
+  (`ask_with_activity`) in grouped boxes. It saves its settings with
+  `Settings::save` (`~/.config/poibox/jarvis.toml`). Memory starts on, so the
+  conversation and its actions resume (`Jarvis::history`); that is poibox's
+  saved conversation, shared with it.
+  Its theme and IBM Plex fonts (`assets/fonts`, SIL OFL) are copies of
+  poibox's `theme.rs` (plus `weak_text_color`); keep them in step by hand.
 
 ## Host apps
 

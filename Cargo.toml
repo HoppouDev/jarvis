@@ -14,9 +14,14 @@ ash = { version = "0.38.0", default-features = false, features = ["loaded", "std
 base64 = "0.22.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
+eframe = "0.37.0"
+egui-lucide = "0.2.0"
+egui_extras = { version = "0.37.0", features = ["svg"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 # Matches poibox's openxr 0.21 (only one openxr-sys may link the loader per build).
 openxr-sys = "0.13.1"
+# The VRChat OSC connection poibox gives Jarvis, for the tester.
+poibox_osc = { git = "ssh://git@github.com/HoppouDev/poibox.git" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rig-core = { version = "0.47.1", default-features = false, features = ["reqwest", "rustls"] }
 rig-memory = { version = "0.47.1", features = ["fs"] }
@@ -28,6 +33,7 @@ tracing = "0.1.44"
 # Pure Rust X11 client (no libxcb), for desktop-mode screenshots of VRChat's XWayland window.
 x11rb = { version = "0.13.2", default-features = false }
 
+jarvis = { path = "crates/jarvis" }
 jarvis_vr_capture = { path = "crates/jarvis_vr_capture" }
 
 # Keep useful backtraces without generating type and local-variable debug info.
