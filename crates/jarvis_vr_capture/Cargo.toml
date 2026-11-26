@@ -5,11 +5,23 @@ edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 
-# An implicit OpenXR API layer the OpenXR loader puts in VR apps (VRChat through
-# xrizer); the host app installs it. Linux only.
+# An implicit OpenXR API layer the OpenXR loader puts in VR apps: Vulkan ones on
+# Linux (VRChat through xrizer or wineopenxr), D3D11 ones on Windows. The host app
+# installs it.
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ash.workspace = true
 openxr-sys.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+	"Win32_Graphics_Direct3D11",
+	"Win32_Graphics_Dxgi_Common",
+] }
+windows-sys = { workspace = true, features = [
+	"Win32_Foundation",
+	"Win32_Security",
+	"Win32_System_Registry",
+] }

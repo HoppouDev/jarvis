@@ -9,7 +9,7 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
 - Tools: web search (OpenRouter, only when a question needs current facts),
   reading public web pages, the date and time at any UTC offset, reading and
   setting avatar parameters over OSCQuery, and screenshots of what the user
-  sees: their left eye in VR (Linux), or VRChat's window (Linux and Windows).
+  sees: their left eye in VR, or VRChat's window (Linux and Windows).
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m without
   calling the model.
 - Memory with rig-memory: conversations are kept between runs and summarized
@@ -22,10 +22,11 @@ implementation, or `None`) and calls `ask(settings, question, reply)`.
 ## Screenshots
 
 In desktop mode Jarvis reads VRChat's window: over X11 on Linux (XWayland on
-Wayland), with `PrintWindow` on Windows, where VR shows VRChat's mirror.
-In VR, `jarvis_vr_capture` copies the left eye; it is an implicit OpenXR API
-layer and works with VRChat through SteamVR and xrizer or in its native
-OpenXR mode. The host installs it with
+Wayland), with `PrintWindow` on Windows. In VR, `jarvis_vr_capture` copies the
+left eye; it is an implicit OpenXR API layer, so it sees VRChat when it runs
+through OpenXR: on Linux through SteamVR and xrizer or its native OpenXR mode,
+on Windows in OpenXR mode (D3D11). VRChat on Windows through SteamVR's OpenVR
+never loads it, so Jarvis sees VRChat's desktop mirror. The host installs it with
 `jarvis::vr_capture::install(library)`; VR apps load it at their next start.
 Setting `DISABLE_JARVIS_VR_CAPTURE=1` for an app keeps it out.
 

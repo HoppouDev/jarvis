@@ -1,9 +1,27 @@
 # jarvis_vr_capture
 
 An implicit OpenXR API layer (cdylib) that copies the left eye of a VR app's
-last submitted frame on request, for Jarvis's `screenshot` tool. Linux only. The
-rlib half holds the shared file protocol and install helpers.
+last submitted frame on request, for Jarvis's `screenshot` tool, on Linux
+(Vulkan sessions) and Windows (D3D11 sessions). The rlib half holds the shared
+file protocol and install helpers.
 
+- Windows: `capture_dir()` is `%LOCALAPPDATA%\poibox\vr-capture`. `install`
+  copies the DLL and writes its manifest in `%LOCALAPPDATA%\poibox\openxr`,
+  then lists the manifest under
+  `HKCU\Software\Khronos\OpenXR\1\ApiLayers\Implicit` (value 0, enabled:
+  `registry.rs`); `uninstall` unlists it. A loaded DLL can't be replaced but
+  can be renamed, so `replace` moves the old copy to `.old`/`.oldN` and
+  deletes earlier ones nothing has loaded. `d3d11.rs`: the session's
+  `GraphicsBindingD3D11KHR` device is kept with a reference of our own (as an
+  address, as the state must be `Send`); the copy goes through a staging
+  texture on the device's immediate context (`CopySubresourceRegion` of mip 0
+  of the eye's array slice, then `Map`), on the thread calling `xrEndFrame`,
+  which for D3D11 apps is the render thread. Multisampled images are refused.
+  DXGI formats are mapped to the matching `VkFormat` (`vk_format_of_dxgi`) so
+  `Frame` has one format kind. VRChat on Windows only loads the layer in
+  OpenXR mode; through SteamVR's OpenVR there is no OpenXR session at all. Not
+  tested live; `cargo xwin build --target x86_64-pc-windows-msvc` builds the
+  DLL and exports `xrNegotiateLoaderApiLayerInterface`.
 - Stacks: VRChat on Proton, then xrizer (OpenVR to OpenXR, Vulkan only), then
   WiVRn (Monado, out-of-process compositor); tested live. Or VRChat in its
   native OpenXR mode: Proton's wineopenxr turns the D3D11 session into a host

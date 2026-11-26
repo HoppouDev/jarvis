@@ -9,7 +9,7 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
 
 - [jarvis](crates/jarvis/AGENTS.md): the assistant, its tools and memory
 - [jarvis_vr_capture](crates/jarvis_vr_capture/AGENTS.md): OpenXR layer that
-  copies the left eye for the `screenshot` tool (Linux)
+  copies the left eye for the `screenshot` tool (Linux and Windows)
 - `jarvis_tester`: egui window for typing questions to Jarvis
   (`cargo run -p jarvis_tester`), connected to the running VRChat through
   poibox's `poibox_osc` (a git dependency, hence `net.git-fetch-with-cli` in

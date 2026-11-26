@@ -4,7 +4,8 @@
 //! The loader puts it in every OpenXR app. It only forwards calls until a capture
 //! is requested (a file appears in [`capture_dir`]); then, inside `xrEndFrame`, it
 //! copies view 0 of the first projection layer to host memory and writes
-//! [`FRAME`]. Overlay sessions (WayVR) and non-Vulkan sessions are left alone.
+//! [`FRAME`]. Vulkan sessions (Linux) and D3D11 sessions (Windows) are copied;
+//! overlay sessions (WayVR) and other graphics APIs are left alone.
 //! Every hook catches panics and falls back to the next layer: a bug here must
 //! never take VRChat down.
 
@@ -20,6 +21,11 @@ use openxr_sys as xr;
 use openxr_sys::Handle as _;
 use openxr_sys::pfn;
 
+#[cfg(windows)]
+mod d3d11;
+#[cfg(windows)]
+mod registry;
+
 /// The layer's name, as in its manifest.
 pub const LAYER_NAME: &str = "XR_APILAYER_JARVIS_vr_capture";
 /// Asks the layer for one capture.
@@ -33,11 +39,44 @@ pub const MAGIC: &[u8; 4] = b"PXR1";
 /// Touched about once a second while a VR app with the layer submits frames.
 pub const ALIVE: &str = "vr.alive";
 
-/// Where the host app and the layer meet; the home folder is shared with Steam's
-/// container. Named for poibox, the first host, so installed layers keep working.
+/// Where the host app and the layer meet; on Linux the home folder is shared with
+/// Steam's container. Named for poibox, the first host, so installed layers keep
+/// working.
 pub fn capture_dir() -> Option<PathBuf> {
-	let home = std::env::var_os("HOME")?;
-	Some(PathBuf::from(home).join(".cache/poibox/vr-capture"))
+	#[cfg(windows)]
+	return Some(local_app_data()?.join("poibox").join("vr-capture"));
+	#[cfg(not(windows))]
+	Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/poibox/vr-capture"))
+}
+
+#[cfg(windows)]
+fn local_app_data() -> Option<PathBuf> {
+	std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+/// The `VkFormat` a D3D11 eye's `DXGI_FORMAT` stores its pixels as, so [`Frame`]
+/// has one kind of format: the 8-bit RGBA and BGRA ones VR apps submit, typeless
+/// and X (unused alpha) variants included.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn vk_format_of_dxgi(dxgi: i64) -> Option<vk::Format> {
+	Some(match dxgi {
+		27 | 28 => vk::Format::R8G8B8A8_UNORM,
+		29 => vk::Format::R8G8B8A8_SRGB,
+		87 | 88 | 90 | 92 => vk::Format::B8G8R8A8_UNORM,
+		91 | 93 => vk::Format::B8G8R8A8_SRGB,
+		_ => return None,
+	})
+}
+
+#[test]
+fn maps_d3d11_eye_formats_to_vulkan_ones() {
+	// DXGI_FORMAT_R8G8B8A8_UNORM_SRGB and DXGI_FORMAT_B8G8R8A8_UNORM_SRGB.
+	// `as_raw`: ash is built without `Debug`.
+	let raw = |dxgi| vk_format_of_dxgi(dxgi).map(vk::Format::as_raw);
+	assert_eq!(raw(29), Some(vk::Format::R8G8B8A8_SRGB.as_raw()));
+	assert_eq!(raw(91), Some(vk::Format::B8G8R8A8_SRGB.as_raw()));
+	// DXGI_FORMAT_R16G16B16A16_FLOAT isn't 8-bit.
+	assert_eq!(raw(10), None);
 }
 
 /// A captured eye as [`FRAME`] stores it.
@@ -146,8 +185,15 @@ struct State {
 	swapchains: HashMap<u64, Chain>,
 }
 
-/// The app's Vulkan device, from its session's graphics binding.
-struct Gpu {
+/// The app's graphics device, from its session's graphics binding.
+enum Gpu {
+	// Boxed: its function tables dwarf the D3D11 variant's one address.
+	Vulkan(Box<Vulkan>),
+	#[cfg(windows)]
+	D3d11(d3d11::Device),
+}
+
+struct Vulkan {
 	device: ash::Device,
 	queue: vk::Queue,
 	queue_family: u32,
@@ -159,9 +205,10 @@ struct Chain {
 	format: i64,
 	width: u32,
 	height: u32,
-	/// Created with transfer-source usage, so it can be copied.
+	/// Created with transfer-source usage, which Vulkan needs to copy it.
 	copyable: bool,
-	images: Vec<vk::Image>,
+	/// `VkImage` handles, or `ID3D11Texture2D` addresses.
+	images: Vec<u64>,
 	acquired: VecDeque<u32>,
 	released: Option<u32>,
 }
@@ -336,6 +383,8 @@ unsafe fn track_session(info: *const xr::SessionCreateInfo, session: xr::Session
 		return;
 	};
 	let mut binding = None;
+	#[cfg(windows)]
+	let mut d3d11 = None;
 	for header in unsafe { chain(info.next) } {
 		match unsafe { (*header).ty } {
 			// An overlay (WayVR) is not what the user looks at; leave it alone.
@@ -343,8 +392,22 @@ unsafe fn track_session(info: *const xr::SessionCreateInfo, session: xr::Session
 			xr::StructureType::GRAPHICS_BINDING_VULKAN_KHR => {
 				binding = Some(unsafe { *(header as *const xr::GraphicsBindingVulkanKHR) });
 			}
+			#[cfg(windows)]
+			xr::StructureType::GRAPHICS_BINDING_D3D11_KHR => {
+				let device = unsafe { (*(header as *const xr::GraphicsBindingD3D11KHR)).device };
+				d3d11 = unsafe { d3d11::Device::borrow(device.cast()) };
+			}
 			_ => {}
 		}
+	}
+	#[cfg(windows)]
+	if let Some(device) = d3d11 {
+		with_state(|state| {
+			state
+				.sessions
+				.insert(session.into_raw(), Gpu::D3d11(device))
+		});
+		return;
 	}
 	let Some(binding) = binding else { return };
 	let Some(entry) = VULKAN.get_or_init(|| unsafe { ash::Entry::load() }.ok()) else {
@@ -368,12 +431,12 @@ unsafe fn track_session(info: *const xr::SessionCreateInfo, session: xr::Session
 	with_state(|state| {
 		state.sessions.insert(
 			session.into_raw(),
-			Gpu {
+			Gpu::Vulkan(Box::new(Vulkan {
 				device,
 				queue,
 				queue_family: binding.queue_family_index,
 				memory,
-			},
+			})),
 		);
 	});
 }
@@ -456,21 +519,26 @@ unsafe extern "system" fn enumerate_swapchain_images(
 	let result = unsafe { (next().enumerate_swapchain_images)(swapchain, capacity, count, images) };
 	if result == xr::Result::SUCCESS && capacity > 0 && !images.is_null() && !count.is_null() {
 		guard((), || {
-			if unsafe { (*images).ty } != xr::StructureType::SWAPCHAIN_IMAGE_VULKAN_KHR {
-				return;
-			}
-			let listed = unsafe {
-				std::slice::from_raw_parts(
-					images as *const xr::SwapchainImageVulkanKHR,
-					*count as usize,
-				)
+			let count = unsafe { *count } as usize;
+			let listed: Vec<u64> = match unsafe { (*images).ty } {
+				xr::StructureType::SWAPCHAIN_IMAGE_VULKAN_KHR => unsafe {
+					std::slice::from_raw_parts(images as *const xr::SwapchainImageVulkanKHR, count)
+				}
+				.iter()
+				.map(|image| image.image)
+				.collect(),
+				#[cfg(windows)]
+				xr::StructureType::SWAPCHAIN_IMAGE_D3D11_KHR => unsafe {
+					std::slice::from_raw_parts(images as *const xr::SwapchainImageD3D11KHR, count)
+				}
+				.iter()
+				.map(|image| image.texture as usize as u64)
+				.collect(),
+				_ => return,
 			};
 			with_state(|state| {
 				if let Some(chain) = state.swapchains.get_mut(&swapchain.into_raw()) {
-					chain.images = listed
-						.iter()
-						.map(|image| vk::Image::from_raw(image.image))
-						.collect();
+					chain.images = listed;
 				}
 			});
 		});
@@ -606,9 +674,6 @@ unsafe fn capture(session: xr::Session, info: &xr::FrameEndInfo) -> Result<Frame
 			.swapchains
 			.get(&sub.swapchain.into_raw())
 			.ok_or("Unknown swapchain.")?;
-		if !chain.copyable {
-			return Err("This app's eye images can't be copied.".to_owned());
-		}
 		let image = chain
 			.released
 			.and_then(|index| chain.images.get(index as usize).copied())
@@ -620,14 +685,32 @@ unsafe fn capture(session: xr::Session, info: &xr::FrameEndInfo) -> Result<Frame
 		if width == 0 || height == 0 {
 			return Err("The eye view is empty.".to_owned());
 		}
-		let format = vk::Format::from_raw(chain.format as i32);
-		let region = (
-			vk::Offset2D { x, y },
-			vk::Extent2D { width, height },
-			sub.image_array_index,
-		);
-		let pixels = unsafe { copy_to_host(gpu, image, region) }
-			.map_err(|e| format!("Vulkan error {e:?}"))?;
+		let (format, pixels) = match gpu {
+			Gpu::Vulkan(vulkan) => {
+				if !chain.copyable {
+					return Err("This app's eye images can't be copied.".to_owned());
+				}
+				let region = (
+					vk::Offset2D { x, y },
+					vk::Extent2D { width, height },
+					sub.image_array_index,
+				);
+				let pixels = unsafe { copy_to_host(vulkan, vk::Image::from_raw(image), region) }
+					.map_err(|e| format!("Vulkan error {e:?}"))?;
+				(vk::Format::from_raw(chain.format as i32), pixels)
+			}
+			#[cfg(windows)]
+			Gpu::D3d11(device) => {
+				let format = vk_format_of_dxgi(chain.format).ok_or_else(|| {
+					format!(
+						"The VR app's eye format (DXGI {}) isn't supported yet.",
+						chain.format
+					)
+				})?;
+				let region = (x as u32, y as u32, width, height, sub.image_array_index);
+				(format, unsafe { d3d11::copy(device, image, region) }?)
+			}
+		};
 		Ok(Frame {
 			width,
 			height,
@@ -659,7 +742,7 @@ impl Scratch {
 }
 
 unsafe fn copy_to_host(
-	gpu: &Gpu,
+	gpu: &Vulkan,
 	image: vk::Image,
 	region: (vk::Offset2D, vk::Extent2D, u32),
 ) -> Result<Vec<u8>, vk::Result> {
@@ -673,7 +756,7 @@ unsafe fn copy_to_host(
 }
 
 unsafe fn record_and_read(
-	gpu: &Gpu,
+	gpu: &Vulkan,
 	image: vk::Image,
 	(offset, extent, layer): (vk::Offset2D, vk::Extent2D, u32),
 	scratch: &mut Scratch,
@@ -812,44 +895,12 @@ unsafe fn record_and_read(
 	}
 }
 
-/// The installed manifest named `name`, in the user's OpenXR implicit-layer folder.
-fn manifest_path(name: &str) -> Option<PathBuf> {
-	let data = std::env::var_os("XDG_DATA_HOME")
-		.map(PathBuf::from)
-		.filter(|path| path.is_absolute())
-		.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-	Some(data.join("openxr/1/api_layers/implicit.d").join(name))
-}
-
 const MANIFEST: &str = "jarvis_vr_capture.json";
-/// What the layer was called while it lived in poibox; never load both.
-const OLD_MANIFEST: &str = "poibox_vr_capture.json";
 
-fn remove(name: &str) -> std::io::Result<()> {
-	match manifest_path(name).map(std::fs::remove_file) {
-		Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-		_ => Ok(()),
-	}
-}
-
-/// Installs `library` (this crate built as a cdylib) as an implicit OpenXR layer for
-/// this user. VR apps load it the next time they start.
-pub fn install(library: &std::path::Path) -> std::io::Result<()> {
-	use std::io::{Error, ErrorKind};
-	let home = std::env::var_os("HOME")
-		.ok_or_else(|| Error::new(ErrorKind::NotFound, "No home folder"))?;
-	// A stable copy: the AppImage's own path changes every run.
-	let installed = PathBuf::from(home).join(".local/share/poibox/openxr/libjarvis_vr_capture.so");
-	std::fs::create_dir_all(installed.parent().unwrap_or(&installed))?;
-	// Renamed into place, so a VR app that has the old copy loaded keeps it intact.
-	let partial = installed.with_extension("so.part");
-	std::fs::copy(library, &partial)?;
-	std::fs::rename(&partial, &installed)?;
-	remove(OLD_MANIFEST)?;
-	let manifest =
-		manifest_path(MANIFEST).ok_or_else(|| Error::new(ErrorKind::NotFound, "No data folder"))?;
-	std::fs::create_dir_all(manifest.parent().unwrap_or(&manifest))?;
-	let text = format!(
+/// The layer's manifest, naming `library` as the layer to load.
+fn manifest_text(library: &std::path::Path) -> String {
+	// Debug formatting escapes backslashes and quotes as JSON does.
+	format!(
 		r#"{{
 	"file_format_version": "1.0.0",
 	"api_layer": {{
@@ -862,15 +913,139 @@ pub fn install(library: &std::path::Path) -> std::io::Result<()> {
 	}}
 }}
 "#,
-		path = installed.to_string_lossy()
+		path = library.to_string_lossy()
+	)
+}
+
+#[test]
+fn manifest_paths_are_valid_json_strings() {
+	let text = manifest_text(std::path::Path::new(r#"C:\Users\a "b"\layer.dll"#));
+	assert!(
+		text.contains(r#""library_path": "C:\\Users\\a \"b\"\\layer.dll","#),
+		"{text}"
 	);
-	std::fs::write(manifest, text)
+}
+
+/// Copies `library` to `installed` through a temporary name, so a VR app that has
+/// the old copy loaded keeps it intact.
+fn replace(library: &std::path::Path, installed: &std::path::Path) -> std::io::Result<()> {
+	std::fs::create_dir_all(installed.parent().unwrap_or(installed))?;
+	let partial = installed.with_extension("part");
+	std::fs::copy(library, &partial)?;
+	// Windows can't replace a loaded DLL but can rename it: the old copy moves aside
+	// first, and copies moved aside earlier go once nothing has them loaded.
+	#[cfg(windows)]
+	{
+		let aside = installed.with_extension("old");
+		for entry in installed
+			.parent()
+			.and_then(|dir| std::fs::read_dir(dir).ok())
+			.into_iter()
+			.flatten()
+			.flatten()
+		{
+			if entry
+				.path()
+				.extension()
+				.is_some_and(|ext| ext.to_string_lossy().starts_with("old"))
+			{
+				let _ = std::fs::remove_file(entry.path());
+			}
+		}
+		// A unique name, in case an older copy is still loaded under `.old`.
+		let mut target = aside.clone();
+		for n in 1.. {
+			if !target.exists() {
+				break;
+			}
+			target = installed.with_extension(format!("old{n}"));
+		}
+		match std::fs::rename(installed, &target) {
+			Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+			_ => {}
+		}
+	}
+	std::fs::rename(&partial, installed)
+}
+
+/// The installed manifest named `name`, in the user's OpenXR implicit-layer folder.
+#[cfg(not(windows))]
+fn manifest_path(name: &str) -> Option<PathBuf> {
+	let data = std::env::var_os("XDG_DATA_HOME")
+		.map(PathBuf::from)
+		.filter(|path| path.is_absolute())
+		.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+	Some(data.join("openxr/1/api_layers/implicit.d").join(name))
+}
+
+/// What the layer was called while it lived in poibox; never load both.
+#[cfg(not(windows))]
+const OLD_MANIFEST: &str = "poibox_vr_capture.json";
+
+#[cfg(not(windows))]
+fn remove(name: &str) -> std::io::Result<()> {
+	match manifest_path(name).map(std::fs::remove_file) {
+		Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+		_ => Ok(()),
+	}
+}
+
+/// Installs `library` (this crate built as a cdylib) as an implicit OpenXR layer for
+/// this user. VR apps load it the next time they start.
+#[cfg(not(windows))]
+pub fn install(library: &std::path::Path) -> std::io::Result<()> {
+	use std::io::{Error, ErrorKind};
+	let home = std::env::var_os("HOME")
+		.ok_or_else(|| Error::new(ErrorKind::NotFound, "No home folder"))?;
+	// A stable copy: the AppImage's own path changes every run.
+	let installed = PathBuf::from(home).join(".local/share/poibox/openxr/libjarvis_vr_capture.so");
+	replace(library, &installed)?;
+	remove(OLD_MANIFEST)?;
+	let manifest =
+		manifest_path(MANIFEST).ok_or_else(|| Error::new(ErrorKind::NotFound, "No data folder"))?;
+	std::fs::create_dir_all(manifest.parent().unwrap_or(&manifest))?;
+	std::fs::write(manifest, manifest_text(&installed))
 }
 
 /// Removes the manifest, so VR apps stop loading the layer from their next start.
+#[cfg(not(windows))]
 pub fn uninstall() -> std::io::Result<()> {
 	remove(OLD_MANIFEST)?;
 	remove(MANIFEST)
+}
+
+/// The layer's folder on Windows: the library and its manifest.
+#[cfg(windows)]
+fn windows_dir() -> std::io::Result<PathBuf> {
+	local_app_data()
+		.map(|dir| dir.join("poibox").join("openxr"))
+		.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No LOCALAPPDATA folder"))
+}
+
+/// Installs `library` (this crate built as a DLL) as an implicit OpenXR layer for
+/// this user: a copy and its manifest in `%LOCALAPPDATA%\poibox\openxr`, listed
+/// under `HKCU\Software\Khronos\OpenXR\1\ApiLayers\Implicit` as the loader expects.
+/// VR apps load it the next time they start.
+#[cfg(windows)]
+pub fn install(library: &std::path::Path) -> std::io::Result<()> {
+	let dir = windows_dir()?;
+	let installed = dir.join("jarvis_vr_capture.dll");
+	replace(library, &installed)?;
+	let manifest = dir.join(MANIFEST);
+	std::fs::write(&manifest, manifest_text(&installed))?;
+	registry::list(&manifest)
+}
+
+/// Unlists and removes the manifest, so VR apps stop loading the layer from their
+/// next start.
+#[cfg(windows)]
+pub fn uninstall() -> std::io::Result<()> {
+	let manifest = windows_dir()?.join(MANIFEST);
+	registry::unlist(&manifest)?;
+	match std::fs::remove_file(manifest) {
+		Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+		_ => Ok(()),
+	}
 }
 
 /// Whether a VR app with the layer drew a frame in the last few seconds. False in

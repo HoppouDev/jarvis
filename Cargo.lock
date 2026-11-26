@@ -2315,6 +2315,8 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "openxr-sys",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -20,7 +20,7 @@ use rig_core::completion::message::{
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
 
-/// The VR layer that lets Jarvis see (Linux); the host app installs it.
+/// The VR layer that lets Jarvis see (Linux and Windows); the host app installs it.
 pub use jarvis_vr_capture as vr_capture;
 
 /// A future the host's [`Osc`] returns.
@@ -79,9 +79,9 @@ pub struct Settings {
 	pub osc_tools: bool,
 	/// Keep the conversation between runs; without it, it lasts until the app closes.
 	pub memory: bool,
-	/// Offer the screenshot tool (Linux and Windows): on Linux the user's left eye in
-	/// VR, through the `jarvis_vr_capture` OpenXR layer (installed, and VRChat
-	/// restarted since); otherwise, and always on Windows, VRChat's window.
+	/// Offer the screenshot tool (Linux and Windows): the user's left eye in VR,
+	/// through the `jarvis_vr_capture` OpenXR layer (installed, and VRChat restarted
+	/// since, running through OpenXR); otherwise VRChat's window.
 	pub screenshot: bool,
 	/// Reasoning effort: empty for the model's default, `"off"` to turn reasoning off
 	/// (refused by models whose [`Reasoning::mandatory`] is set), or one of the

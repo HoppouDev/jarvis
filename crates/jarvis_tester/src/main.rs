@@ -560,7 +560,7 @@ impl App {
 							ui,
 							&mut s.screenshot,
 							"Screenshot",
-							"See your view in VR (Linux), or VRChat's window",
+							"See your view in VR, or VRChat's window",
 						);
 					});
 					card(ui, Lucide::GraphHub, "Routing", |ui| {

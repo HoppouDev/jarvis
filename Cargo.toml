@@ -30,7 +30,9 @@ serde_json = "1.0.154"
 toml = "1.2.1"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tracing = "0.1.44"
-# Windows API bindings, for screenshots of VRChat's window; the version eframe already uses.
+# Windows API bindings: COM (D3D11) for the capture layer, plain functions elsewhere;
+# the versions eframe already uses.
+windows = "0.62.2"
 windows-sys = "0.61.2"
 # Pure Rust X11 client (no libxcb), for desktop-mode screenshots of VRChat's XWayland window.
 x11rb = { version = "0.13.2", default-features = false }

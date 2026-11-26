@@ -1,6 +1,6 @@
 //! Desktop-mode screenshots on Windows: VRChat's window, drawn into a bitmap by
-//! `PrintWindow`. In VR this is VRChat's mirror of the view, as the OpenXR capture
-//! layer is Linux only.
+//! `PrintWindow`. Used in VR too when VRChat runs through SteamVR's OpenVR, which
+//! never loads the OpenXR capture layer: then it is VRChat's mirror of the view.
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{

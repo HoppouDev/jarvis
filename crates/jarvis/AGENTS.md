@@ -86,9 +86,10 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `desktop_windows.rs` (same `desktop` module name, windows-sys) finds the
   window titled `VRChat` and draws its client area with `PrintWindow`
   (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, so DirectX content isn't black;
-  exclusive fullscreen may still be). There is no VR capture on Windows, so in
-  VR it is VRChat's desktop mirror. Not checked live; `cargo xwin clippy
-  --target x86_64-pc-windows-msvc` builds it. Either image
+  exclusive fullscreen may still be). In VR on Windows the layer only sees
+  VRChat in OpenXR mode; through SteamVR's OpenVR it is VRChat's desktop
+  mirror. Not checked live; `cargo xwin clippy --target
+  x86_64-pc-windows-msvc` builds it. Either image
   then gets a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
   quality 80, sent as an image part of the tool result (rig sends tool results
   with images as content arrays; OpenRouter passes them to Claude). Failures
