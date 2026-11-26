@@ -1,4 +1,4 @@
-# poibox_jarvis
+# jarvis
 
 Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 (Chat Completions wire, `reqwest` + `rustls`).
@@ -18,7 +18,7 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   voice-assistant focus, `apply_summary`), run after the reply is sent. With
   `memory` on, the conversation loads lazily from a `DirStore` in
   `<data dir>/poibox/jarvis-memory` (created 0700) and is saved after each
-  answer and compaction; off, it lasts until poibox closes and nothing is
+  answer and compaction; off, it lasts until the app closes and nothing is
   written. Forget removes the folder.
 - Caching: through OpenRouter, requests carry top-level `cache_control:
   {"type": "ephemeral"}` (`marks_cache`) except for upstreams that cache on
@@ -60,7 +60,7 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
   preserving the wake word and punctuation. Only when Jarvis is enabled;
   never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
-- `vr_view` (Linux) offers `view_vr`: `poibox_vr_capture::request` (3 s),
+- `vr_view` (Linux) offers `view_vr`: `jarvis_vr_capture::request` (3 s),
   `into_rgba`, a `thumbnail` to at most `VIEW_SIZE` (1024) px and a JPEG at
   quality 80, sent as an image part of the tool result (rig sends tool results
   with images as content arrays; OpenRouter passes them to Claude). Failures
@@ -84,9 +84,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   followed manually and rechecked, 10 s timeout, 2 MiB read, text trimmed to
   6000 characters. DNS rebinding between check and request is a noted shortcut.
 - `osc_tools` offers `osc_query` (an OSCQuery node as `path type = value`
-  lines, via `Chatbox::query`) and `osc_send` (`Chatbox::send`, which types
-  avatar parameters from their OSCQuery declaration). `Jarvis::new` takes the
-  app's `Chatbox`, so there is one VRChat OSC connection.
+  lines, via `Osc::query`) and `osc_send` (`Osc::send`, which types avatar
+  parameters from their OSCQuery declaration). `Jarvis::new` takes the host's
+  `Arc<dyn Osc>` (poibox wraps its `Chatbox`), so there is one VRChat OSC
+  connection and this crate needs no OSC dependency. The size commands use it
+  too.
 - `vrcfury_internal` hides VRCFury bookkeeping (`VF<n>_TC_…` tracking control,
   `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
   `osc_send`; changing tracking control can disable head, hand or foot tracking.

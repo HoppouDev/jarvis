@@ -1,12 +1,12 @@
 [package]
-name = "poibox_vr_capture"
+name = "jarvis_vr_capture"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 
 # An implicit OpenXR API layer the OpenXR loader puts in VR apps (VRChat through
-# xrizer); poibox installs it. Linux only.
+# xrizer); the host app installs it. Linux only.
 [lib]
 crate-type = ["cdylib", "rlib"]
 

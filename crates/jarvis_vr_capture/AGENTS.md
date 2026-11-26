@@ -1,4 +1,4 @@
-# poibox_vr_capture
+# jarvis_vr_capture
 
 An implicit OpenXR API layer (cdylib) that copies the left eye of a VR app's
 last submitted frame on request, for Jarvis's `view_vr` tool. Linux only. The
@@ -8,13 +8,16 @@ rlib half holds the shared file protocol and install helpers.
   Vulkan only), then WiVRn (Monado, out-of-process compositor). WiVRn's D-Bus
   interface has no frame readback, so the copy happens in the app's process.
 - `install(library)` copies the library to
-  `~/.local/share/poibox/openxr/libpoibox_vr_capture.so` (renamed into place;
+  `~/.local/share/poibox/openxr/libjarvis_vr_capture.so` (renamed into place;
   the AppImage path changes every run) and writes
-  `$XDG_DATA_HOME/openxr/1/api_layers/implicit.d/poibox_vr_capture.json`
-  (`disable_environment`: `DISABLE_POIBOX_VR_CAPTURE`). `uninstall()` removes
-  the manifest. Apps load the layer at `xrCreateInstance`, so VRChat must
-  restart. Steam's pressure-vessel container shares the home folder and runs
-  VRChat on the host's glibc, so a host-built library loads.
+  `$XDG_DATA_HOME/openxr/1/api_layers/implicit.d/jarvis_vr_capture.json`
+  (`disable_environment`: `DISABLE_JARVIS_VR_CAPTURE`). Both it and
+  `uninstall()` delete `poibox_vr_capture.json`, the manifest from when the
+  layer lived in poibox, so apps never load two copies. On-disk folders keep
+  poibox's names (first host), so existing installs and keys carry over. Apps
+  load the layer at `xrCreateInstance`, so VRChat must restart. Steam's
+  pressure-vessel container shares the home folder and runs VRChat on the host's
+  glibc, so a host-built library loads.
 - Protocol in `capture_dir()` (`~/.cache/poibox/vr-capture`): `request()`
   writes `request` and waits up to its timeout for `eye.raw` (`PXR1`, width,
   height, `VkFormat`, RGBA/BGRA pixels) or `eye.err`, and removes a request

@@ -1,5 +1,5 @@
 //! An implicit OpenXR API layer that copies the left eye of a VR app's last
-//! submitted frame when poibox asks, so Jarvis can look at what the user sees.
+//! submitted frame when the host app asks, so Jarvis can look at what the user sees.
 //!
 //! The loader puts it in every OpenXR app. It only forwards calls until a capture
 //! is requested (a file appears in [`capture_dir`]); then, inside `xrEndFrame`, it
@@ -21,7 +21,7 @@ use openxr_sys::Handle as _;
 use openxr_sys::pfn;
 
 /// The layer's name, as in its manifest.
-pub const LAYER_NAME: &str = "XR_APILAYER_POIBOX_vr_capture";
+pub const LAYER_NAME: &str = "XR_APILAYER_JARVIS_vr_capture";
 /// Asks the layer for one capture.
 pub const REQUEST: &str = "request";
 /// The captured eye: [`MAGIC`], width, height and `VkFormat` as little-endian u32,
@@ -31,7 +31,8 @@ pub const FRAME: &str = "eye.raw";
 pub const ERROR: &str = "eye.err";
 pub const MAGIC: &[u8; 4] = b"PXR1";
 
-/// Where poibox and the layer meet; the home folder is shared with Steam's container.
+/// Where the host app and the layer meet; the home folder is shared with Steam's
+/// container. Named for poibox, the first host, so installed layers keep working.
 pub fn capture_dir() -> Option<PathBuf> {
 	let home = std::env::var_os("HOME")?;
 	Some(PathBuf::from(home).join(".cache/poibox/vr-capture"))
@@ -783,13 +784,24 @@ unsafe fn record_and_read(
 	}
 }
 
-/// The installed manifest, in the user's OpenXR implicit-layer folder.
-fn manifest_path() -> Option<PathBuf> {
+/// The installed manifest named `name`, in the user's OpenXR implicit-layer folder.
+fn manifest_path(name: &str) -> Option<PathBuf> {
 	let data = std::env::var_os("XDG_DATA_HOME")
 		.map(PathBuf::from)
 		.filter(|path| path.is_absolute())
 		.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-	Some(data.join("openxr/1/api_layers/implicit.d/poibox_vr_capture.json"))
+	Some(data.join("openxr/1/api_layers/implicit.d").join(name))
+}
+
+const MANIFEST: &str = "jarvis_vr_capture.json";
+/// What the layer was called while it lived in poibox; never load both.
+const OLD_MANIFEST: &str = "poibox_vr_capture.json";
+
+fn remove(name: &str) -> std::io::Result<()> {
+	match manifest_path(name).map(std::fs::remove_file) {
+		Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+		_ => Ok(()),
+	}
 }
 
 /// Installs `library` (this crate built as a cdylib) as an implicit OpenXR layer for
@@ -799,14 +811,15 @@ pub fn install(library: &std::path::Path) -> std::io::Result<()> {
 	let home = std::env::var_os("HOME")
 		.ok_or_else(|| Error::new(ErrorKind::NotFound, "No home folder"))?;
 	// A stable copy: the AppImage's own path changes every run.
-	let installed = PathBuf::from(home).join(".local/share/poibox/openxr/libpoibox_vr_capture.so");
+	let installed = PathBuf::from(home).join(".local/share/poibox/openxr/libjarvis_vr_capture.so");
 	std::fs::create_dir_all(installed.parent().unwrap_or(&installed))?;
 	// Renamed into place, so a VR app that has the old copy loaded keeps it intact.
 	let partial = installed.with_extension("so.part");
 	std::fs::copy(library, &partial)?;
 	std::fs::rename(&partial, &installed)?;
+	remove(OLD_MANIFEST)?;
 	let manifest =
-		manifest_path().ok_or_else(|| Error::new(ErrorKind::NotFound, "No data folder"))?;
+		manifest_path(MANIFEST).ok_or_else(|| Error::new(ErrorKind::NotFound, "No data folder"))?;
 	std::fs::create_dir_all(manifest.parent().unwrap_or(&manifest))?;
 	let text = format!(
 		r#"{{
@@ -816,8 +829,8 @@ pub fn install(library: &std::path::Path) -> std::io::Result<()> {
 		"library_path": {path:?},
 		"api_version": "1.0",
 		"implementation_version": "1",
-		"description": "poibox: copies the left eye when Jarvis is asked to look",
-		"disable_environment": "DISABLE_POIBOX_VR_CAPTURE"
+		"description": "Jarvis: copies the left eye when asked to look",
+		"disable_environment": "DISABLE_JARVIS_VR_CAPTURE"
 	}}
 }}
 "#,
@@ -828,10 +841,8 @@ pub fn install(library: &std::path::Path) -> std::io::Result<()> {
 
 /// Removes the manifest, so VR apps stop loading the layer from their next start.
 pub fn uninstall() -> std::io::Result<()> {
-	match manifest_path().map(std::fs::remove_file) {
-		Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-		_ => Ok(()),
-	}
+	remove(OLD_MANIFEST)?;
+	remove(MANIFEST)
 }
 
 /// Asks the layer for the left eye and waits up to `timeout` for it. Blocks.

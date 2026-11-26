@@ -1,0 +1,30 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+exclude = '^Cargo\.lock$'
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "trailing-whitespace" },
+  { id = "end-of-file-fixer" },
+  { id = "check-toml" },
+]
+
+[[repos]]
+repo = "https://github.com/rvben/rumdl-pre-commit"
+rev = "v0.3.0"
+hooks = [
+  { id = "rumdl-check", args = ["--fix", "--no-code-block-tools"] },
+]
+
+# Run prek with nice on Linux (or below-normal priority on Windows) so VR apps don't lag.
+[[repos]]
+repo = "local"
+hooks = [
+  { id = "fmt", name = "rustfmt", entry = "cargo fmt --all --check", language = "system", pass_filenames = false, types = ["rust"] },
+  { id = "clippy", name = "Clippy", entry = "cargo clippy --workspace --all-targets -- -D warnings", language = "system", pass_filenames = false, types = ["rust"] },
+  { id = "test", name = "Tests", entry = "cargo test --workspace", language = "system", pass_filenames = false, types = ["rust"] },
+  { id = "cog-verify", name = "Conventional commit", entry = "cog verify --file", language = "system", stages = ["commit-msg"] },
+]

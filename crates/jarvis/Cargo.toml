@@ -1,5 +1,5 @@
 [package]
-name = "poibox_jarvis"
+name = "jarvis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,8 +11,7 @@ base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 image.workspace = true
-poibox_osc.workspace = true
-poibox_vr_capture.workspace = true
+jarvis_vr_capture.workspace = true
 reqwest.workspace = true
 rig-core.workspace = true
 rig-memory.workspace = true

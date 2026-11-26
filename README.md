@@ -1,0 +1,30 @@
+# Jarvis
+
+A spoken assistant for VRChat apps, as a Rust library. Questions are sentences
+that start with "Jarvis"; answers are one short, plain spoken sentence.
+
+- Works with any OpenAI-compatible chat API through
+  [rig](https://github.com/0xPlaygrounds/rig); OpenRouter and Claude Haiku 5.5
+  by default, with prompt caching and model limits read from the API.
+- Tools: web search (OpenRouter, only when a question needs current facts),
+  reading public web pages, the date and time at any UTC offset, reading and
+  setting avatar parameters over OSCQuery, and a VR view that looks through
+  the user's left eye (Linux).
+- "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m without
+  calling the model.
+- Memory with rig-memory: conversations are kept between runs and summarized
+  as they grow.
+
+[poibox](https://github.com/HoppouDev/poibox) embeds it. A host creates
+`jarvis::Jarvis::new(osc)` with its VRChat OSC connection (an `Osc`
+implementation, or `None`) and calls `ask(settings, question, reply)`.
+
+## VR view
+
+`jarvis_vr_capture` is an implicit OpenXR API layer. The host installs it with
+`jarvis::vr_capture::install(library)`; VR apps load it at their next start.
+Setting `DISABLE_JARVIS_VR_CAPTURE=1` for an app keeps it out.
+
+## License
+
+MIT; see [LICENSE.md](LICENSE.md).

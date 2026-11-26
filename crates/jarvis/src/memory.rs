@@ -147,7 +147,7 @@ impl Memory {
 
 #[test]
 fn remembers_between_runs_and_summarizes_old_exchanges() {
-	let dir = std::env::temp_dir().join(format!("poibox-jarvis-memory-{}", std::process::id()));
+	let dir = std::env::temp_dir().join(format!("jarvis-memory-test-{}", std::process::id()));
 	let _ = std::fs::remove_dir_all(&dir);
 	let mut memory = Memory::new(Some(dir.clone()));
 	memory.load().unwrap();

@@ -1,0 +1,38 @@
+# jarvis: notes for agents
+
+Rust 2024 workspace for Jarvis, the spoken assistant poibox embeds: answers on
+any OpenAI-compatible chat API through rig, VRChat avatar and OSC tools, web
+search, memory, and a VR view. `README.md` is for users of the library; keep
+developer notes here and in each crate's `AGENTS.md`.
+
+## Crates
+
+- [jarvis](crates/jarvis/AGENTS.md): the assistant, its tools and memory
+- [jarvis_vr_capture](crates/jarvis_vr_capture/AGENTS.md): OpenXR layer that
+  copies the left eye for the `view_vr` tool (Linux)
+
+## Host apps
+
+- poibox depends on this repository over git
+  (`HoppouDev/jarvis`, private, pinned by its `Cargo.lock`). Its cargo config
+  sets `net.git-fetch-with-cli`, so fetches use the system git and its SSH
+  keys. Update there with `cargo update -p jarvis`.
+- The host supplies the VRChat connection as `Arc<dyn Osc>` and builds
+  `-p jarvis_vr_capture` to ship the layer library beside its executable.
+- `openxr-sys` stays on 0.13, the version poibox's `openxr` 0.21 uses: only
+  one crate may link `openxr_loader` per build.
+
+## Build and conventions
+
+- Run cargo at below-normal priority so VRChat doesn't lag:
+  `nice -n 10 cargo build` on Linux,
+  `cmd /c "start /belownormal /b /wait cargo build"` on Windows. Same for
+  `prek`.
+- Rust uses hard tabs (`rustfmt.toml`); dependencies belong only in
+  `[workspace.dependencies]`.
+- Conventional commits, checked by `cog verify`.
+- prek hooks: whitespace, TOML, rumdl, rustfmt, Clippy `-D warnings` and
+  `cargo test --workspace`.
+- Tests never touch the network, a real API key or a live VRChat (fake chat
+  server, local temp folders); the ignored ones need network. Never send OSC
+  to a live VRChat from a test, and never print the key.

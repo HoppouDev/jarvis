@@ -3,7 +3,6 @@
 
 use std::sync::{Arc, mpsc};
 
-use poibox_osc::{Chatbox, Value};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -15,6 +14,31 @@ use rig_core::completion::message::{
 };
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
+
+/// The VR layer that lets Jarvis see (Linux); the host app installs it.
+pub use jarvis_vr_capture as vr_capture;
+
+/// A future the host's [`Osc`] returns.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The VRChat OSC connection behind the avatar tools and size commands, supplied
+/// by the host app so Jarvis shares its one connection.
+pub trait Osc: Send + Sync {
+	/// The OSCQuery node at `path` (such as `/avatar/parameters`): one
+	/// `path type = value` line per endpoint below it.
+	fn query<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, String>>;
+	/// Sends `value` to an OSC address, typed as its OSCQuery entry declares.
+	fn send<'a>(&'a self, address: &'a str, value: OscValue) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// A value for [`Osc::send`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OscValue {
+	Bool(bool),
+	Int(i32),
+	Float(f32),
+	Text(String),
+}
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "anthropic/claude-haiku-5.5";
@@ -46,10 +70,10 @@ pub struct Settings {
 	pub fetch_pages: bool,
 	/// Offer tools that read and set VRChat avatar parameters and other OSC values.
 	pub osc_tools: bool,
-	/// Keep the conversation between runs; without it, it lasts until poibox closes.
+	/// Keep the conversation between runs; without it, it lasts until the app closes.
 	pub memory: bool,
 	/// Offer the tool that looks through the user's left eye (Linux, needs the
-	/// `poibox_vr_capture` OpenXR layer installed and the VR app restarted).
+	/// `jarvis_vr_capture` OpenXR layer installed and the VR app restarted).
 	pub vr_view: bool,
 	pub key: String,
 }
@@ -178,7 +202,7 @@ pub struct Jarvis {
 
 impl Jarvis {
 	/// `osc` is the app's VRChat OSC connection, used by the avatar and OSC tools.
-	pub fn new(osc: Option<Arc<Chatbox>>) -> Self {
+	pub fn new(osc: Option<Arc<dyn Osc>>) -> Self {
 		let (tx, rx) = mpsc::channel::<Job>();
 		std::thread::spawn(move || {
 			let runtime = match runtime() {
@@ -294,7 +318,7 @@ const VIEW_SIZE: u32 = 1024;
 
 /// The user's left eye as a JPEG for the model, or why there is none. Blocks.
 fn eye_jpeg() -> Result<Vec<u8>, String> {
-	let frame = poibox_vr_capture::request(Duration::from_secs(3))?;
+	let frame = jarvis_vr_capture::request(Duration::from_secs(3))?;
 	let (width, height) = (frame.width, frame.height);
 	let pixels = frame.into_rgba()?;
 	let image =
@@ -498,7 +522,7 @@ fn size_command(question: &str) -> Option<f32> {
 	}
 }
 
-/// The value of `path` in a `Chatbox::query` listing (`path type = [value]`).
+/// The value of `path` in an `Osc::query` listing (`path type = [value]`).
 fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
 	listing.lines().find_map(|line| {
 		let rest = line.strip_prefix(path)?.strip_prefix(' ')?;
@@ -529,14 +553,14 @@ fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
 	Ok(target)
 }
 
-async fn resize(osc: &Chatbox, delta: f32) -> anyhow::Result<String> {
+async fn resize(osc: &dyn Osc, delta: f32) -> anyhow::Result<String> {
 	let listing = osc.query("/avatar").await.map_err(anyhow::Error::msg)?;
 	let target = match resized_height(&listing, delta) {
 		Ok(target) => target,
 		// A refusal is the answer, spoken like any other.
 		Err(why) => return Ok(why),
 	};
-	osc.send("/avatar/eyeheight", Value::Float(target))
+	osc.send("/avatar/eyeheight", OscValue::Float(target))
 		.await
 		.map_err(anyhow::Error::msg)?;
 	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
@@ -646,7 +670,7 @@ fn inflate_and_deflate_change_eye_height_within_limits() {
 }
 
 /// Runs one tool call; every outcome, errors included, is text for the model.
-async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
+async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>) -> String {
 	let arguments = &call.function.arguments;
 	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
 	match (call.function.name.as_str(), osc) {
@@ -674,12 +698,12 @@ async fn run_tool(call: &ToolCall, osc: Option<&Chatbox>) -> String {
 			.unwrap_or_else(|error| format!("Could not read: {error}")),
 		(OSC_SEND_TOOL, Some(osc)) => {
 			let value = match arguments.get("value") {
-				Some(serde_json::Value::Bool(b)) => Value::Bool(*b),
+				Some(serde_json::Value::Bool(b)) => OscValue::Bool(*b),
 				Some(serde_json::Value::Number(n)) => match n.as_i64() {
-					Some(i) => Value::Int(i32::try_from(i).unwrap_or(i32::MAX)),
-					None => Value::Float(n.as_f64().unwrap_or_default() as f32),
+					Some(i) => OscValue::Int(i32::try_from(i).unwrap_or(i32::MAX)),
+					None => OscValue::Float(n.as_f64().unwrap_or_default() as f32),
 				},
-				Some(serde_json::Value::String(s)) => Value::Text(s.clone()),
+				Some(serde_json::Value::String(s)) => OscValue::Text(s.clone()),
 				_ => return "Missing or unsupported value.".to_owned(),
 			};
 			let Some(address) = text("address") else {
@@ -829,7 +853,7 @@ fn replies_become_plain_sentences() {
 
 async fn ask(
 	settings: &Settings,
-	osc: Option<&Chatbox>,
+	osc: Option<&dyn Osc>,
 	history: &[Message],
 	question: &str,
 	max_output: Option<u32>,

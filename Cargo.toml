@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license-file = "LICENSE.md"
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+ash = { version = "0.38.0", default-features = false, features = ["loaded", "std"] }
+base64 = "0.22.1"
+chrono = "0.4.45"
+dirs = "7.0.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# Matches poibox's openxr 0.21 (only one openxr-sys may link the loader per build).
+openxr-sys = "0.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+rig-core = { version = "0.47.1", default-features = false, features = ["reqwest", "rustls"] }
+rig-memory = { version = "0.47.1", features = ["fs"] }
+serde_json = "1.0.154"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tracing = "0.1.44"
+
+jarvis_vr_capture = { path = "crates/jarvis_vr_capture" }
+
+# Keep useful backtraces without generating type and local-variable debug info.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Optimize dependencies in the dev profile.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
