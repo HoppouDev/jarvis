@@ -843,16 +843,30 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 		.show(ui, |ui| {
 			ui.set_width(ui.available_width());
 			if let Some(image) = &action.image {
-				ui.add(
-					egui::Image::from_bytes(image_name.to_owned(), image.clone())
-						.max_width(ui.available_width())
-						.corner_radius(4),
-				);
+				// Centred and scaled to fit, whole: never wider than the panel, never
+				// so tall that it pushes the conversation away.
+				ui.vertical_centered(|ui| {
+					ui.add(
+						egui::Image::from_bytes(image_name.to_owned(), image.clone())
+							.fit_to_exact_size(egui::vec2(
+								ui.available_width(),
+								DETAIL_IMAGE_HEIGHT,
+							))
+							.max_size(egui::vec2(ui.available_width(), DETAIL_IMAGE_HEIGHT))
+							.maintain_aspect_ratio(true)
+							.corner_radius(4),
+					);
+				});
+				if !action.detail.is_empty() {
+					ui.add_space(6.0);
+				}
 			}
 			if !action.detail.is_empty() {
 				egui::ScrollArea::vertical()
 					.id_salt(image_name)
 					.max_height(240.0)
+					// The panel's full width, so the scrollbar sits at its edge.
+					.auto_shrink([false, true])
 					.show(ui, |ui| {
 						ui.add(
 							egui::Label::new(
@@ -868,6 +882,9 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 			}
 		});
 }
+
+/// Tallest a screenshot shows in an action's details.
+const DETAIL_IMAGE_HEIGHT: f32 = 360.0;
 
 /// One action, with an icon for its kind, painted so the icon centres on the
 /// letters rather than on the text's box, which also holds room for descenders.

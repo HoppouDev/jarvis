@@ -1382,7 +1382,7 @@ async fn ask(
 				// The caption names what was seen ("The user's left eye in VR, now:").
 				activity(Progress::Action(Action {
 					summary: format!("{described}: {}", text.trim_end_matches(", now:")),
-					detail: call_detail(&call.function.arguments, text),
+					detail: screenshot_detail(text, jpeg.as_deref()),
 					image: jpeg,
 				}));
 				results.push(call.result(content));
@@ -1423,9 +1423,52 @@ fn describe_call(name: &str, arguments: &serde_json::Map<String, serde_json::Val
 }
 
 /// A tool call's arguments and result, for [`Action::detail`].
+/// Calls without arguments show only their result.
 fn call_detail(arguments: &serde_json::Map<String, serde_json::Value>, result: &str) -> String {
+	if arguments.is_empty() {
+		return result.to_owned();
+	}
 	let arguments = serde_json::to_string_pretty(arguments).unwrap_or_default();
 	format!("Arguments:\n{arguments}\n\nResult:\n{result}")
+}
+
+/// What a screenshot saw and what the model got, for [`Action::detail`]; the
+/// failure as it is when there is no image.
+fn screenshot_detail(result: &str, jpeg: Option<&[u8]>) -> String {
+	let Some(jpeg) = jpeg else {
+		return result.to_owned();
+	};
+	let seen = result.trim_end_matches(", now:");
+	// The header alone gives the size; nothing is decoded.
+	let size =
+		image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg)
+			.into_dimensions()
+			.map_or(String::new(), |(width, height)| {
+				format!("{width}×{height} ")
+			});
+	format!(
+		"{seen}, sent to the model as a {size}JPEG of {} KB.",
+		jpeg.len().div_ceil(1024)
+	)
+}
+
+#[test]
+fn details_skip_empty_arguments_and_size_screenshots() {
+	assert_eq!(call_detail(&serde_json::Map::new(), "noon"), "noon");
+	let arguments = serde_json::json!({"url": "https://a.com"});
+	assert!(call_detail(arguments.as_object().unwrap(), "text").starts_with("Arguments:\n{"));
+	let mut jpeg = Vec::new();
+	image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+		.encode_image(&image::RgbImage::new(4, 2))
+		.unwrap();
+	assert_eq!(
+		screenshot_detail("VRChat's window on the desktop, now:", Some(&jpeg)),
+		"VRChat's window on the desktop, sent to the model as a 4×2 JPEG of 1 KB."
+	);
+	assert_eq!(
+		screenshot_detail("Could not see: no window", None),
+		"Could not see: no window"
+	);
 }
 
 /// OpenRouter's web searches in one response, for the activity: the sites its
