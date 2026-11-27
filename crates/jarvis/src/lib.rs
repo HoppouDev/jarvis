@@ -16,9 +16,7 @@ mod fetch;
 mod memory;
 pub mod vrchat;
 use futures_util::StreamExt as _;
-use rig_core::completion::message::{
-	AssistantContent, ToolCall, ToolChoice, ToolName, ToolResultContent,
-};
+use rig_core::completion::message::{AssistantContent, ToolCall, ToolName, ToolResultContent};
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
 use rig_core::streaming::{Item, StreamEvent};
@@ -636,15 +634,6 @@ fn only_a_different_api_or_model_counts_as_a_switch() {
 	assert!(switched_model(&mut last, &settings("b", "n", false)));
 	assert!(!switched_model(&mut last, &settings("b", "n", false)));
 }
-
-/// Model rounds per question: answers, or tool calls followed by an answer. Room
-/// for a VRChat lookup (search, describe, a call or two) and a retry.
-const MAX_ROUNDS: usize = 10;
-
-/// Added to the preamble on the last round, which allows no tools: without it some
-/// models (GLM) answered nothing when cut off mid-search.
-const LAST_ROUND: &str = " You can't use tools any more for this question: answer now \
-	from what you found, or say briefly what you couldn't find.";
 
 fn fetch_tool() -> ToolDefinition {
 	ToolDefinition::new(
@@ -1282,20 +1271,12 @@ async fn ask(
 	let mut turns = vec![Message::user(question)];
 	// The latest tool failure, reported if the model ends without saying anything.
 	let mut last_failure: Option<String> = None;
-	for round in 1..=MAX_ROUNDS {
-		// The last round forbids tool calls, so the model has to answer with what it has.
-		// The definitions stay: Anthropic rejects tool history without them.
-		let last = round == MAX_ROUNDS;
+	// No limit on rounds: the model calls tools until it answers.
+	for round in 1.. {
 		let (prompt, earlier) = turns.split_last().expect("the question is always there");
-		// Only the last round's preamble differs, so the others keep the cached prefix.
-		let preamble = if last {
-			format!("{PREAMBLE}{LAST_ROUND}")
-		} else {
-			PREAMBLE.to_owned()
-		};
 		let mut request = CompletionRequest::new(prompt.clone())
 			.messages(history.iter().chain(earlier).cloned())
-			.preamble(preamble)
+			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
 		if settings.screenshot && cfg!(any(target_os = "linux", windows)) {
@@ -1309,9 +1290,6 @@ async fn ask(
 		}
 		if settings.vrchat_api && vrchat::has_session() {
 			request = request.tools(vrchat::tools());
-		}
-		if last {
-			request = request.tool_choice(ToolChoice::None);
 		}
 		let mut extra = serde_json::Map::new();
 		if settings.searches_web() {
@@ -1436,7 +1414,7 @@ async fn ask(
 		turns.push(Message::from(response.choice.clone()));
 		turns.push(Message::tool_results(results));
 	}
-	anyhow::bail!("Jarvis kept using tools without answering")
+	unreachable!("the rounds only end with an answer or an error")
 }
 
 /// A tool call for the activity: its name, then each argument as `key=value`.
@@ -2117,12 +2095,13 @@ fn streams_the_answer_and_clears_a_preface_to_tool_calls() {
 }
 
 #[test]
-fn the_last_round_forbids_tool_calls_so_the_model_answers() {
+fn keeps_calling_tools_until_the_model_answers() {
 	let call = serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
 		"id": "call", "type": "function",
 		"function": {"name": FETCH_TOOL, "arguments": "{\"url\":\"http://127.0.0.1/\"}"}
 	}]});
-	let mut replies = vec![call; MAX_ROUNDS - 1];
+	// More rounds than the old limit of 10.
+	let mut replies = vec![call; 12];
 	replies.push(answer("Done."));
 	let (url, server) = fake_chat_server(replies);
 	let settings = Settings {
@@ -2138,21 +2117,13 @@ fn the_last_round_forbids_tool_calls_so_the_model_answers() {
 		.unwrap();
 	assert_eq!(reply, "Done.");
 	let bodies = server.join().unwrap();
-	assert_eq!(bodies.len(), MAX_ROUNDS);
-	let body = |i: usize| serde_json::from_str::<serde_json::Value>(&bodies[i]).unwrap();
-	assert!(body(0)["tool_choice"].is_null() || body(0)["tool_choice"] == "auto");
-	let last = body(MAX_ROUNDS - 1);
-	assert_eq!(last["tool_choice"], "none", "{last}");
-	assert!(last["tools"].is_array(), "{last}");
-	// Only the last round is told to answer now.
-	assert!(
-		last["messages"]
-			.to_string()
-			.contains("can't use tools any more")
-	);
-	assert!(
-		!body(0)["messages"]
-			.to_string()
-			.contains("can't use tools any more")
-	);
+	assert_eq!(bodies.len(), 13);
+	// Every round may use tools.
+	for body in &bodies {
+		let body: serde_json::Value = serde_json::from_str(body).unwrap();
+		assert!(
+			body["tool_choice"].is_null() || body["tool_choice"] == "auto",
+			"{body}"
+		);
+	}
 }

@@ -100,15 +100,13 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   a tool, not a preamble line, because a preamble that changes every minute
   would defeat the prompt cache. Every request therefore needs a model with
   tool calls.
-- `MAX_ROUNDS` is 10, room for a VRChat lookup. The last round (no tools)
-  adds `LAST_ROUND` to the preamble, telling the model to answer from what it
-  has: GLM answered nothing when cut off mid-search without it.
-- `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
-  model calls: tool calls are answered with `fetch::page_text` (errors go back
-  as text) until the model replies. Only the final question/answer joins the
-  history. Each tool call is cut off after 20 s. The last round sends
-  `tool_choice: none` (tool definitions kept: Anthropic rejects tool history
-  without them), so the model always answers. `osc_send` waits 800 ms and
+- `fetch_pages` offers the `fetch_page` tool. `ask()` loops over model calls
+  with no round limit (the user's choice: a cap of 6, then 10, cut VRChat
+  lookups off mid-search): tool calls are answered with `fetch::page_text`
+  (errors go back as text) until the model replies without one. Only the final
+  question/answer joins the history. Each tool call is cut off after 20 s and
+  each model reply after 60 s, but a model that keeps calling tools keeps the
+  question going. `osc_send` waits 800 ms and
   reports the value VRChat then holds, because an immediate re-check can still
   show the old value and led the model to loop. `fetch.rs` is a trust boundary:
   http(s) only, every address the host resolves to must be public (no loopback,
