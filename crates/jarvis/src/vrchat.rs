@@ -176,12 +176,13 @@ struct Gate {
 const GAP: Duration = Duration::from_secs(60);
 
 impl Gate {
-	/// The reply to send now instead of a request, if there is one, else reserves
-	/// this minute for a request.
-	fn check(&mut self, key: &str, get: bool) -> Option<String> {
+	/// `Err` with the reply to give instead of a request, or reserves this minute
+	/// for one and gives the reservation it replaced, to restore if the request
+	/// never reaches VRChat.
+	fn check(&mut self, key: &str, get: bool) -> Result<Option<Instant>, String> {
 		self.replies.retain(|_, (at, _)| at.elapsed() < GAP);
 		if let Some((at, reply)) = self.replies.get(key).filter(|_| get) {
-			return Some(format!(
+			return Err(format!(
 				"{reply} (the same reply as {} s ago: VRChat asks apps for at most one request a minute)",
 				at.elapsed().as_secs()
 			));
@@ -189,15 +190,15 @@ impl Gate {
 		if let Some(left) = self.last.map(|at| GAP.saturating_sub(at.elapsed()))
 			&& !left.is_zero()
 		{
-			return Some(format!(
+			return Err(format!(
 				"Not sent: VRChat asks apps for at most one API request a minute, and the \
-				 next is allowed in {} s. Answer with what you have, or look it up in VRCX.",
+				 next is allowed in {} s. Answer with what you have, or use another tool \
+				 that has it.",
 				// Rounded up: "0 s" would invite an immediate retry.
 				left.as_secs_f32().ceil() as u64
 			));
 		}
-		self.last = Some(Instant::now());
-		None
+		Ok(self.last.replace(Instant::now()))
 	}
 }
 
@@ -426,14 +427,15 @@ impl Account {
 		let get = operation.method == "get";
 		// Sorted keys, so the same call always gives the same key.
 		let key = Value::Object(arguments.clone()).to_string();
-		let waiting = self
+		let checked = self
 			.gate
 			.lock()
 			.unwrap_or_else(|poisoned| poisoned.into_inner())
 			.check(&key, get);
-		if let Some(reply) = waiting {
-			return reply;
-		}
+		let previous = match checked {
+			Ok(previous) => previous,
+			Err(reply) => return reply,
+		};
 		let method = reqwest::Method::from_bytes(operation.method.to_uppercase().as_bytes())
 			.unwrap_or(reqwest::Method::GET);
 		let mut request = config.client.request(method, url).header(
@@ -447,7 +449,14 @@ impl Account {
 		}
 		let response = match request.send().await {
 			Ok(response) => response,
-			Err(error) => return format!("Could not reach VRChat: {error}"),
+			Err(error) => {
+				// Never reached VRChat, so it doesn't use up the minute.
+				self.gate
+					.lock()
+					.unwrap_or_else(|poisoned| poisoned.into_inner())
+					.last = previous;
+				return format!("Could not reach VRChat: {error}");
+			}
 		};
 		let _ = self.save(&jar);
 		let status = response.status();

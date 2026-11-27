@@ -2,6 +2,7 @@
 //! the running VRChat through poibox's OSC connection.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
 use egui_lucide::Lucide;
@@ -167,6 +168,9 @@ struct App {
 	/// or for APIs without one.
 	balance: Option<Result<f64, String>>,
 	balance_rx: Receiver<Option<Result<f64, String>>>,
+	/// When the key or base URL last changed, so the balance is read again once
+	/// typing pauses rather than on every keystroke.
+	balance_stale: Option<Instant>,
 	/// The chat entries (actions) whose details are open.
 	expanded: std::collections::HashSet<usize>,
 }
@@ -195,6 +199,7 @@ impl App {
 			session_cost: 0.0,
 			balance: None,
 			balance_rx: channel().1,
+			balance_stale: None,
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -238,23 +243,27 @@ impl App {
 		);
 	}
 
-	/// This session's cost and the credit left, quietly, beside the model.
+	/// This session's cost and the credit left, quietly, beside the model. Nothing
+	/// for APIs that report neither, rather than a cost of $0 that isn't known.
 	fn spending(&self, ui: &mut egui::Ui) {
-		let left = match &self.balance {
-			Some(Ok(left)) => format!(" · ${left:.2} left"),
-			_ => String::new(),
+		let spent = (self.session_cost > 0.0 || matches!(self.balance, Some(Ok(_))))
+			.then(|| format!("${:.4}", self.session_cost));
+		let (text, hover) = match (&self.balance, spent) {
+			(Some(Ok(left)), Some(spent)) => (
+				format!("{spent} · ${left:.2} left"),
+				"Spent this session · credit left on the account".to_owned(),
+			),
+			(Some(Err(error)), spent) => (
+				spent.map_or("Balance unknown".to_owned(), |spent| {
+					format!("{spent} · balance unknown")
+				}),
+				format!("Balance unknown: {error}"),
+			),
+			(_, Some(spent)) => (spent, "Spent this session".to_owned()),
+			(_, None) => return,
 		};
-		let hover = match &self.balance {
-			Some(Err(error)) => format!("Spent this session. Balance unknown: {error}"),
-			Some(Ok(_)) => "Spent this session · credit left on the account".to_owned(),
-			None => "Spent this session".to_owned(),
-		};
-		ui.label(
-			RichText::new(format!("${:.4}{left}", self.session_cost))
-				.size(CHIP_TEXT)
-				.color(OVERLAY0),
-		)
-		.on_hover_text(hover);
+		ui.label(RichText::new(text).size(CHIP_TEXT).color(OVERLAY0))
+			.on_hover_text(hover);
 	}
 
 	/// Reads the credit left on another thread, as the call blocks.
@@ -892,6 +901,19 @@ impl App {
 
 impl eframe::App for App {
 	fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+		// A new key or API means another account's balance; read once typing pauses.
+		if self.settings.key != self.saved.key || self.settings.base_url != self.saved.base_url {
+			self.balance_stale = Some(Instant::now());
+		}
+		if self
+			.balance_stale
+			.is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+		{
+			self.balance_stale = None;
+			self.refresh_balance(&ui.ctx().clone());
+		} else if self.balance_stale.is_some() {
+			ui.ctx().request_repaint_after(Duration::from_secs(1));
+		}
 		// The key isn't saved here (`Settings::save` skips it), so editing it is no change.
 		if self.settings.key != self.saved.key {
 			self.saved.key.clone_from(&self.settings.key);

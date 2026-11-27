@@ -689,6 +689,9 @@ fn only_a_different_api_or_model_counts_as_a_switch() {
 	assert!(!switched_model(&mut last, &settings("b", "n", false)));
 }
 
+/// The same tool call (name and arguments) this many times in one question ends it.
+const REPEATS: usize = 3;
+
 fn fetch_tool() -> ToolDefinition {
 	ToolDefinition::new(
 		ToolName::new(FETCH_TOOL).expect("non-empty tool name"),
@@ -1332,7 +1335,9 @@ async fn ask(
 	let mut turns = vec![Message::user(question)];
 	// The latest tool failure, reported if the model ends without saying anything.
 	let mut last_failure: Option<String> = None;
-	// No limit on rounds: the model calls tools until it answers.
+	// No limit on rounds: the model calls tools until it answers. Only a call it
+	// keeps repeating word for word ends the question, as it would never stop.
+	let mut repeats: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 	for round in 1.. {
 		let (prompt, earlier) = turns.split_last().expect("the question is always there");
 		let mut request = CompletionRequest::new(prompt.clone())
@@ -1349,7 +1354,11 @@ async fn ask(
 		if settings.osc_tools && osc.is_some() {
 			request = request.tools(osc_tools());
 		}
-		if settings.vrchat_api && vrchat::has_session() {
+		// Without a contact every call would be refused, so the tools aren't offered.
+		if settings.vrchat_api
+			&& !settings.vrchat_contact.trim().is_empty()
+			&& vrchat::has_session()
+		{
 			request = request.tools(vrchat::tools());
 		}
 		if settings.vrcx && vrcx::database().is_some() {
@@ -1446,6 +1455,23 @@ async fn ask(
 				})
 			);
 			return Ok(text);
+		}
+		for call in &calls {
+			let signature = format!(
+				"{} {}",
+				call.function.name,
+				serde_json::Value::Object(call.function.arguments.clone())
+			);
+			let count = repeats.entry(signature).or_default();
+			*count += 1;
+			anyhow::ensure!(
+				*count < REPEATS,
+				"{}",
+				last_failure.as_deref().unwrap_or(&format!(
+					"Jarvis kept repeating the same {} call without answering",
+					call.function.name
+				))
+			);
 		}
 		let mut results = Vec::new();
 		for call in &calls {
@@ -2174,13 +2200,44 @@ fn streams_the_answer_and_clears_a_preface_to_tool_calls() {
 }
 
 #[test]
-fn keeps_calling_tools_until_the_model_answers() {
+fn stops_a_call_repeated_word_for_word() {
 	let call = serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
 		"id": "call", "type": "function",
-		"function": {"name": FETCH_TOOL, "arguments": "{\"url\":\"http://127.0.0.1/\"}"}
+		"function": {"name": TIME_TOOL, "arguments": "{}"}
 	}]});
-	// More rounds than the old limit of 10.
-	let mut replies = vec![call; 12];
+	let (url, server) = fake_chat_server(vec![call; REPEATS]);
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let error = runtime()
+		.unwrap()
+		.block_on(ask(&settings, None, &[], "Time?", None, &|_| {}))
+		.unwrap_err();
+	assert!(
+		error
+			.to_string()
+			.contains("kept repeating the same current_time call"),
+		"{error}"
+	);
+	assert_eq!(server.join().unwrap().len(), REPEATS);
+}
+
+#[test]
+fn keeps_calling_tools_until_the_model_answers() {
+	// More rounds than the old limit of 10, each a different call (a call repeated
+	// word for word would be stopped).
+	let mut replies: Vec<_> = (0..12)
+		.map(|n| {
+			let arguments = format!("{{\"url\":\"http://127.0.0.1/{n}\"}}");
+			serde_json::json!({"role": "assistant", "content": null, "tool_calls": [{
+				"id": "call", "type": "function",
+				"function": {"name": FETCH_TOOL, "arguments": arguments}
+			}]})
+		})
+		.collect();
 	replies.push(answer("Done."));
 	let (url, server) = fake_chat_server(replies);
 	let settings = Settings {
