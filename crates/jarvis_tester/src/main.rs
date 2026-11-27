@@ -107,6 +107,11 @@ struct App {
 	save_error: Option<String>,
 	/// The answer as it streams in, shown in place of "Thinking…".
 	streaming: String,
+	/// Entries, streamed text and questions waiting, when the conversation last
+	/// scrolled to its end; it scrolls again when any of them change.
+	seen: (usize, usize, usize),
+	/// The conversation was scrolled to its end last frame.
+	at_end: bool,
 	/// The chat entries (actions) whose details are open.
 	expanded: std::collections::HashSet<usize>,
 }
@@ -129,6 +134,8 @@ impl App {
 			save_error: None,
 			streaming: String::new(),
 			expanded: Default::default(),
+			seen: (0, 0, 0),
+			at_end: true,
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -436,9 +443,10 @@ impl App {
 	}
 
 	fn conversation(&mut self, ui: &mut egui::Ui) {
-		egui::ScrollArea::vertical()
+		// No `stick_to_bottom`: it would also follow the content opening details
+		// adds, jumping the row just clicked away. New content scrolls into view below.
+		let output = egui::ScrollArea::vertical()
 			.auto_shrink([false, false])
-			.stick_to_bottom(true)
 			.show(ui, |ui| {
 				column(ui, |ui| {
 					ui.add_space(20.0);
@@ -471,8 +479,18 @@ impl App {
 						});
 					}
 					ui.add_space(20.0);
+					// Follows new content when the view was at the end, as
+					// `stick_to_bottom` would, and always after a question is sent.
+					let seen = (self.chat.len(), self.streaming.len(), self.waiting);
+					if seen != self.seen && (self.at_end || seen.2 > self.seen.2) {
+						ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+					}
+					self.seen = seen;
 				});
 			});
+		// A little slack, so being a few pixels short of the end still counts.
+		self.at_end = output.state.clamped_offset().y + output.inner_rect.height()
+			>= output.content_size.y - 24.0;
 	}
 
 	/// The settings page's title and back button, outside its scrolling area.
