@@ -168,6 +168,53 @@ pub struct Reasoning {
 	pub default_effort: Option<String>,
 }
 
+/// The credit left on the account, for OpenRouter (`/credits`: bought less used,
+/// in US dollars); `None` for other APIs, which have no such endpoint. Blocks.
+pub fn balance(settings: &Settings) -> anyhow::Result<Option<f64>> {
+	if !is_openrouter(&settings.base_url) {
+		return Ok(None);
+	}
+	let url = format!("{}/credits", settings.base_url.trim_end_matches('/'));
+	runtime()?
+		.block_on(fetch_balance(&url, &settings.key))
+		.map(Some)
+}
+
+async fn fetch_balance(url: &str, key: &str) -> anyhow::Result<f64> {
+	anyhow::ensure!(!key.is_empty(), "Add an API key to see the balance");
+	let credits: serde_json::Value = reqwest::Client::new()
+		.get(url)
+		.bearer_auth(key)
+		.timeout(Duration::from_secs(20))
+		.send()
+		.await
+		.and_then(reqwest::Response::error_for_status)
+		.context("Could not read the balance")?
+		.json()
+		.await
+		.context("The balance isn't JSON")?;
+	let number = |name: &str| credits["data"][name].as_f64();
+	match (number("total_credits"), number("total_usage")) {
+		(Some(bought), Some(used)) => Ok(bought - used),
+		_ => anyhow::bail!("The balance has no credits"),
+	}
+}
+
+#[test]
+fn reads_the_balance_left() {
+	let (url, server) = vrchat::fake_vrchat(vec![(
+		200,
+		"",
+		serde_json::json!({"data": {"total_credits": 10.0, "total_usage": 2.5}}),
+	)]);
+	let left = runtime()
+		.unwrap()
+		.block_on(fetch_balance(&format!("{url}/credits"), "test-key"))
+		.unwrap();
+	assert!((left - 7.5).abs() < 1e-9, "{left}");
+	assert!(server.join().unwrap()[0].contains("authorization: Bearer test-key"));
+}
+
 /// The models served at the configured base URL; blocks, so call off the UI thread.
 pub fn models(settings: &Settings) -> anyhow::Result<Vec<ModelInfo>> {
 	runtime()?.block_on(fetch_models(settings))
@@ -329,6 +376,9 @@ pub enum Progress {
 	/// The answer so far as it streams in, as plain as the final one. Empty when
 	/// what streamed turned into tool calls instead, so a host clears it.
 	Text(String),
+	/// What one model request cost, in credits (US dollars on OpenRouter), as the
+	/// API reported it; APIs that don't report costs send none.
+	Cost(f64),
 }
 
 /// Something Jarvis did while answering.
@@ -1334,6 +1384,10 @@ async fn ask(
 				extra.insert("reasoning_effort".into(), effort.into());
 			}
 		}
+		if is_openrouter(&settings.base_url) {
+			// OpenRouter's usage accounting: the reply's usage says what it cost.
+			extra.insert("usage".into(), serde_json::json!({"include": true}));
+		}
 		if settings.marks_cache() {
 			// The preamble, tools and history repeat each round and question; a cached
 			// prefix is billed at a fraction of its input price.
@@ -1362,6 +1416,9 @@ async fn ask(
 			.await
 			.context("Jarvis timed out")??;
 		let response = stream.finish().await?;
+		if let Some(cost) = response.raw["usage"]["cost"].as_f64() {
+			activity(Progress::Cost(cost));
+		}
 		if let Some(searches) = web_searches(&response.raw) {
 			activity(Progress::Action(searches));
 		}
@@ -1875,7 +1932,7 @@ fn fake_chat_server(
 			let reply = serde_json::json!({
 				"id": "test", "object": "chat.completion", "created": 0, "model": "test",
 				"choices": [{"index": 0, "finish_reason": finish, "message": message}],
-				"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+				"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0015}
 			})
 			.to_string();
 			write!(
@@ -1901,8 +1958,7 @@ fn sse_chunks(message: &serde_json::Value, finish: &str) -> String {
 			"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
 		});
 		if finish.is_some() {
-			chunk["usage"] =
-				serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+			chunk["usage"] = serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2, "cost": 0.0015});
 		}
 		format!("data: {chunk}\n\n")
 	};
@@ -2056,6 +2112,8 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 		} else {
 			assert_eq!(body["reasoning_effort"], "low", "{body}");
 		}
+		// OpenRouter is asked to say what each request cost.
+		assert_eq!(body["usage"]["include"] == true, openrouter, "{body}");
 		// Anthropic through OpenRouter caches only when asked.
 		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}
@@ -2107,6 +2165,12 @@ fn streams_the_answer_and_clears_a_preface_to_tool_calls() {
 		time.is_some_and(|at| progress[at - 1] == text("")),
 		"{progress:?}"
 	);
+	// Each round's reported cost reaches the host.
+	let costs = progress
+		.iter()
+		.filter(|p| **p == Progress::Cost(0.0015))
+		.count();
+	assert_eq!(costs, 2, "{progress:?}");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! crate's client and 2FA calls), and three tools that find, describe and call any
 //! operation of the bundled OpenAPI spec, so the model learns the API as it needs it.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -147,14 +148,56 @@ fn session_path() -> Option<PathBuf> {
 struct Account {
 	base: String,
 	session: Option<PathBuf>,
+	gate: Arc<Mutex<Gate>>,
 }
 
 impl Default for Account {
 	fn default() -> Self {
+		static GATE: OnceLock<Arc<Mutex<Gate>>> = OnceLock::new();
 		Self {
 			base: BASE_URL.to_owned(),
 			session: session_path(),
+			gate: GATE.get_or_init(Arc::default).clone(),
 		}
+	}
+}
+
+/// VRChat's guideline for apps: "Do not make queries to the API more than once per
+/// 60 seconds." A call inside that minute is refused with the time left rather
+/// than waited out (a minute would outlast the tool's timeout and stall a spoken
+/// answer), and a GET repeated inside it gets the reply already fetched.
+#[derive(Default)]
+struct Gate {
+	last: Option<Instant>,
+	/// GET replies of the last minute, by the call's arguments.
+	replies: HashMap<String, (Instant, String)>,
+}
+
+const GAP: Duration = Duration::from_secs(60);
+
+impl Gate {
+	/// The reply to send now instead of a request, if there is one, else reserves
+	/// this minute for a request.
+	fn check(&mut self, key: &str, get: bool) -> Option<String> {
+		self.replies.retain(|_, (at, _)| at.elapsed() < GAP);
+		if let Some((at, reply)) = self.replies.get(key).filter(|_| get) {
+			return Some(format!(
+				"{reply} (the same reply as {} s ago: VRChat asks apps for at most one request a minute)",
+				at.elapsed().as_secs()
+			));
+		}
+		if let Some(left) = self.last.map(|at| GAP.saturating_sub(at.elapsed()))
+			&& !left.is_zero()
+		{
+			return Some(format!(
+				"Not sent: VRChat asks apps for at most one API request a minute, and the \
+				 next is allowed in {} s. Answer with what you have, or look it up in VRCX.",
+				// Rounded up: "0 s" would invite an immediate retry.
+				left.as_secs_f32().ceil() as u64
+			));
+		}
+		self.last = Some(Instant::now());
+		None
 	}
 }
 
@@ -380,7 +423,17 @@ impl Account {
 			};
 			url.query_pairs_mut().append_pair(key, &value);
 		}
-		pace().await;
+		let get = operation.method == "get";
+		// Sorted keys, so the same call always gives the same key.
+		let key = Value::Object(arguments.clone()).to_string();
+		let waiting = self
+			.gate
+			.lock()
+			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.check(&key, get);
+		if let Some(reply) = waiting {
+			return reply;
+		}
 		let method = reqwest::Method::from_bytes(operation.method.to_uppercase().as_bytes())
 			.unwrap_or(reqwest::Method::GET);
 		let mut request = config.client.request(method, url).header(
@@ -418,7 +471,17 @@ impl Account {
 				"VRChat is limiting requests (429): wait{} before asking again, and don't repeat calls.",
 				retry.map_or(String::new(), |seconds| format!(" {seconds} s"))
 			),
-			_ => format!("VRChat answered {status}: {}", reply_text(&text, &fields)),
+			_ => {
+				let reply = format!("VRChat answered {status}: {}", reply_text(&text, &fields));
+				if get && status.is_success() {
+					self.gate
+						.lock()
+						.unwrap_or_else(|poisoned| poisoned.into_inner())
+						.replies
+						.insert(key, (Instant::now(), reply.clone()));
+				}
+				reply
+			}
 		}
 	}
 }
@@ -482,20 +545,6 @@ fn refusal(operation: &Operation, settings: &Settings) -> Option<String> {
 		));
 	}
 	None
-}
-
-/// At most one request a second, as VRChat asks apps not to hammer its API.
-async fn pace() {
-	static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-	let wait = {
-		let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-		let wait = last.map_or(Duration::ZERO, |at| {
-			Duration::from_secs(1).saturating_sub(at.elapsed())
-		});
-		*last = Some(Instant::now() + wait);
-		wait
-	};
-	tokio::time::sleep(wait).await;
 }
 
 /// A reply for the model: JSON slimmed (`slim`) and, past [`REPLY_CHARS`], cut
@@ -860,8 +909,9 @@ pub(crate) fn tools() -> [ToolDefinition; 3] {
 			ToolName::new(CALL_TOOL).expect("non-empty tool name"),
 			"Call a VRChat web API operation as the user, with the parameters \
 			 vrchat_api_describe listed: `path` and `query` by name, `body` as JSON, and \
-			 `fields` to get only the keys you need. Ask for only what you need and never \
-			 repeat a call; VRChat limits request rates. Report what changed when an \
+			 `fields` to get only the keys you need. VRChat asks apps for at most one \
+			 request a minute, so plan for one call per question, try vrcx_query first when \
+			 it is offered, and ask for exactly what you need. Report what changed when an \
 			 operation acts on the account.",
 			object(
 				serde_json::json!({
@@ -982,6 +1032,7 @@ fn test_account(name: &str) -> (Account, PathBuf) {
 		Account {
 			base: String::new(),
 			session: Some(session.clone()),
+			gate: Arc::default(),
 		},
 		session,
 	)
@@ -1074,14 +1125,22 @@ fn calls_operations_with_the_session_and_reports_limits() {
 	let call = |arguments: Value| {
 		runtime.block_on(account.call(&settings, arguments.as_object().unwrap()))
 	};
-	let friends = call(
-		serde_json::json!({"operation_id": "getFriends", "query": {"offline": false, "n": 5}}),
+	let asked =
+		serde_json::json!({"operation_id": "getFriends", "query": {"offline": false, "n": 5}});
+	let friends = r#"VRChat answered 200 OK: [{"displayName":"Friend","location":"offline"}]"#;
+	assert_eq!(call(asked.clone()), friends);
+	// Within the minute: the same call gets the same reply, any other waits.
+	assert!(call(asked).starts_with(&format!("{friends} (the same reply as 0 s ago")));
+	let other = call(serde_json::json!({"operation_id": "getFriends"}));
+	assert!(
+		other.starts_with("Not sent:") && other.contains("allowed in 60 s"),
+		"{other}"
 	);
-	assert_eq!(
-		friends,
-		r#"VRChat answered 200 OK: [{"displayName":"Friend","location":"offline"}]"#
-	);
+	// A new minute (a fresh gate) for each of the next two.
+	let fresh = |account: &Account| *account.gate.lock().unwrap() = Gate::default();
+	fresh(&account);
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("(429)"));
+	fresh(&account);
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("log in again"));
 	// Refused before any request.
 	assert!(
@@ -1099,10 +1158,10 @@ fn calls_operations_with_the_session_and_reports_limits() {
 	let _ = std::fs::remove_dir_all(session.parent().unwrap());
 }
 
-/// A local stand-in for VRChat's API: answers each request with the next status,
+/// A local stand-in for VRChat's API (and other small JSON APIs): answers each request with the next status,
 /// `set-cookie` (if any) and JSON body, and returns the requests it got.
 #[cfg(test)]
-fn fake_vrchat(
+pub(crate) fn fake_vrchat(
 	replies: Vec<(u16, &'static str, Value)>,
 ) -> (String, std::thread::JoinHandle<Vec<String>>) {
 	use std::io::{BufRead, BufReader, Read, Write};

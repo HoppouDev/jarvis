@@ -161,6 +161,12 @@ struct App {
 	/// The conversation was scrolled to its end last frame.
 	at_end: bool,
 	vrchat: VrchatUi,
+	/// What this run's model requests cost, as the API reported it.
+	session_cost: f64,
+	/// The account's credit left (OpenRouter), its error, or `None` before it's known
+	/// or for APIs without one.
+	balance: Option<Result<f64, String>>,
+	balance_rx: Receiver<Option<Result<f64, String>>>,
 	/// The chat entries (actions) whose details are open.
 	expanded: std::collections::HashSet<usize>,
 }
@@ -186,6 +192,9 @@ impl App {
 			seen: (0, 0, 0),
 			at_end: true,
 			vrchat: VrchatUi::default(),
+			session_cost: 0.0,
+			balance: None,
+			balance_rx: channel().1,
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -201,6 +210,7 @@ impl App {
 			composer_height: 0.0,
 		};
 		app.load_models(ctx);
+		app.refresh_balance(ctx);
 		app.resume(ctx);
 		if !app.settings.vrchat_contact.trim().is_empty() {
 			app.vrchat_task(ctx, |settings| {
@@ -226,6 +236,37 @@ impl App {
 				ctx.request_repaint();
 			}),
 		);
+	}
+
+	/// This session's cost and the credit left, quietly, beside the model.
+	fn spending(&self, ui: &mut egui::Ui) {
+		let left = match &self.balance {
+			Some(Ok(left)) => format!(" · ${left:.2} left"),
+			_ => String::new(),
+		};
+		let hover = match &self.balance {
+			Some(Err(error)) => format!("Spent this session. Balance unknown: {error}"),
+			Some(Ok(_)) => "Spent this session · credit left on the account".to_owned(),
+			None => "Spent this session".to_owned(),
+		};
+		ui.label(
+			RichText::new(format!("${:.4}{left}", self.session_cost))
+				.size(CHIP_TEXT)
+				.color(OVERLAY0),
+		)
+		.on_hover_text(hover);
+	}
+
+	/// Reads the credit left on another thread, as the call blocks.
+	fn refresh_balance(&mut self, ctx: &egui::Context) {
+		let (tx, rx) = channel();
+		self.balance_rx = rx;
+		let (settings, ctx) = (self.settings.clone(), ctx.clone());
+		std::thread::spawn(move || {
+			let balance = jarvis::balance(&settings).map_err(|error| format!("{error:#}"));
+			let _ = tx.send(balance.transpose());
+			ctx.request_repaint();
+		});
 	}
 
 	/// Lists the base URL's models on another thread, as the call blocks.
@@ -489,6 +530,7 @@ impl App {
 							sent = send_button(ui, !self.input.trim().is_empty()).clicked();
 							ui.add_space(4.0);
 							self.model_picker(ui);
+							self.spending(ui);
 						});
 					});
 					if entered || sent {
@@ -880,22 +922,31 @@ impl eframe::App for App {
 		}
 		// Before the answers: the last streamed text arrives before its answer.
 		for (chat, progress) in self.actions.1.try_iter() {
-			if chat != self.chat_id {
-				continue;
-			}
 			match progress {
+				// Spent whatever chat it was for.
+				Progress::Cost(cost) => self.session_cost += cost,
+				_ if chat != self.chat_id => {}
 				Progress::Action(action) => self.chat.push(Entry::Tool(action)),
 				Progress::Text(text) => self.streaming = text,
 			}
 		}
+		if let Ok(balance) = self.balance_rx.try_recv() {
+			self.balance = balance;
+		}
+		let mut answered = false;
 		while let Ok((chat, reply)) = self.replies.1.try_recv() {
 			self.waiting -= 1;
+			answered = true;
 			if chat != self.chat_id {
 				continue;
 			}
 			self.streaming.clear();
 			self.chat
 				.push(reply.map_or_else(Entry::Error, Entry::Jarvis));
+		}
+		if answered {
+			// What the answer cost has been charged by now.
+			self.refresh_balance(&ui.ctx().clone());
 		}
 		if let Ok(result) = self.vrchat.rx.try_recv() {
 			self.vrchat.busy = false;

@@ -166,12 +166,17 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   words; `vrchat_api_describe` lists an operation's parameters (path-level
   ones too), body and reply fields with `$ref`s named and one level deep;
   `vrchat_api_call` fills path parameters (percent-encoded), sends to the base
-  URL only, at most once a second, and gives the status and slimmed JSON
+  URL only, and gives the status and slimmed JSON
   (`reply_text`: URL and empty fields dropped, `fields` keeps only the keys
   asked for, lists cut at whole items past 8000 characters with "showing K of
-  N"). 401 and 429 get their own messages. Deprecated operations are
-  left out. Refused: every `authentication` operation but `AUTH_READS`, always;
-  `UNSAFE` (unfriend, block, delete, spend, group bans…) unless
+  N"). VRChat's guideline is "Do not make queries to the API more than once
+  per 60 seconds": `Gate` (shared by default, fresh per test) refuses a call
+  inside the minute with the seconds left, rounded up (waiting would outlast
+  the 20 s tool timeout), and answers a GET repeated inside it from the reply
+  already fetched. Login, verify and status don't go through it. 401 and 429
+  get their own messages. Deprecated operations are left out. Refused: every
+  `authentication` operation but `AUTH_READS`, always; `UNSAFE` (unfriend,
+  block, delete, spend, group bans…) unless
   `vrchat_allow_unsafe` (off, so `Settings::default()` is safe too). A test
   checks every listed id is in the spec. Login (`login`, `verify`, `status`,
   `logout`, blocking) uses a `vrchatapi` `Configuration` whose client keeps
@@ -196,6 +201,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   stops queries after 5 s; results are `|` lines, 50 rows and 8000
   characters at most, with "showing K of N". The tool's description lists
   the views and columns. Tests use a fixture database shaped like VRCX's.
+- Costs: OpenRouter requests carry `usage: {"include": true}`, and each
+  reply's `usage.cost` (rig keeps it in the rebuilt `raw`) goes to the host
+  as `Progress::Cost`; summarizing memory isn't reported. `balance()` reads
+  OpenRouter's `/credits` (`total_credits - total_usage`), `None` for other
+  APIs.
 - `Jarvis::clear` forgets this run's conversation but keeps the saved one
   (`Memory::clear`). Before each question `supported_reasoning` drops an effort
   the model's listing doesn't accept (not in `efforts`, or `off` when
