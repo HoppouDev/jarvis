@@ -182,7 +182,11 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `logout`, blocking) uses a `vrchatapi` `Configuration` whose client keeps
   cookies in a `reqwest` `Jar`; the cookies (`auth`, `twoFactorAuth`) go to
   `<config dir>/poibox/vrchat.session` (0600) and the password is never
-  stored. Basic auth sends both percent-encoded, as VRChat wants. `/auth/user`
+  stored. A session without an `auth` cookie isn't saved, and one VRChat
+  ended (401) is deleted, so the tools are only offered with a live one.
+  Logging in drops the old `auth` cookie (VRChat would honour it over the
+  credentials) but keeps `twoFactorAuth`. Basic auth sends both
+  percent-encoded, as VRChat wants. `/auth/user`
   is read loosely (`displayName`, `requiresTwoFactorAuth`) rather than as the
   crate's full `CurrentUser`, so model drift can't break logging in; the 2FA
   verify calls are the crate's. The User-Agent is `poibox-jarvis/<version>
@@ -197,7 +201,9 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   set per account; `memos` reads `main.memos`, as the view shares its name).
   Views a VRCX version can't build are left out. Then an authorizer allows
   only SELECT, reads and functions (not `load_extension`), never the
-  `cookies` (VRCX's VRChat login) or `configs` tables; a progress handler
+  `cookies` (VRCX's VRChat login) or `configs` tables; values over 1 MB are
+  refused (`SQLITE_LIMIT_LENGTH`, so `zeroblob`/`printf` can't eat memory); a
+  progress handler
   stops queries after 5 s; results are `|` lines, 50 rows and 8000
   characters at most, with "showing K of N". The tool's description lists
   the views and columns. Tests use a fixture database shaped like VRCX's.

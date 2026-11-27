@@ -163,6 +163,10 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
 			_ => Authorization::Deny,
 		},
 	))?;
+	// No value over a megabyte: a query could otherwise build gigabyte strings or
+	// blobs (zeroblob, printf) and exhaust the host's memory, faster than the
+	// progress handler below notices.
+	connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1_000_000)?;
 	// A runaway query stops after a few seconds.
 	let started = Instant::now();
 	connection.progress_handler(
@@ -300,6 +304,8 @@ fn only_reads_and_never_secrets() {
 		"PRAGMA writable_schema = 1",
 		"SELECT 1; DELETE FROM cookies",
 		"SELECT load_extension('x')",
+		"SELECT length(zeroblob(100000000))",
+		"SELECT length(printf('%.*c', 100000000, 'x'))",
 	] {
 		let answer = query(&path, sql);
 		assert!(answer.starts_with("The query failed"), "{sql}: {answer}");

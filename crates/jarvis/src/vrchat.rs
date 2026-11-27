@@ -213,6 +213,15 @@ impl Account {
 	/// A configuration for the `vrchatapi` calls and our own: its client keeps the
 	/// cookies in `jar`, which starts with the saved session.
 	fn client(&self, settings: &Settings) -> anyhow::Result<(Configuration, Arc<Jar>)> {
+		self.client_keeping(settings, |_| true)
+	}
+
+	/// [`Account::client`], with only the saved cookies `keep` accepts.
+	fn client_keeping(
+		&self,
+		settings: &Settings,
+		keep: impl Fn(&str) -> bool,
+	) -> anyhow::Result<(Configuration, Arc<Jar>)> {
 		let contact = settings.vrchat_contact.trim();
 		anyhow::ensure!(
 			!contact.is_empty(),
@@ -225,7 +234,11 @@ impl Account {
 			.as_ref()
 			.and_then(|path| std::fs::read_to_string(path).ok())
 		{
-			for cookie in saved.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+			for cookie in saved
+				.split(';')
+				.map(str::trim)
+				.filter(|c| !c.is_empty() && keep(c))
+			{
 				jar.add_cookie_str(cookie, &url);
 			}
 		}
@@ -253,6 +266,14 @@ impl Account {
 			.cookies(&self.url()?)
 			.and_then(|header| header.to_str().ok().map(str::to_owned))
 			.unwrap_or_default();
+		// Without its `auth` cookie there is no session to keep, and none should
+		// look like one.
+		if !cookies
+			.split(';')
+			.any(|cookie| cookie.trim().starts_with("auth="))
+		{
+			return Ok(self.forget()?);
+		}
 		std::fs::create_dir_all(path.parent().unwrap_or(path))?;
 		let mut options = std::fs::OpenOptions::new();
 		options.write(true).create(true).truncate(true);
@@ -316,7 +337,10 @@ impl Account {
 		username: &str,
 		password: &str,
 	) -> anyhow::Result<Login> {
-		let (mut config, jar) = self.client(settings)?;
+		// Without the old `auth` cookie, which VRChat would honour over the
+		// credentials typed; the 2FA device cookie stays, so a code may not be asked.
+		let (mut config, jar) =
+			self.client_keeping(settings, |cookie| !cookie.starts_with("auth="))?;
 		// VRChat wants both percent-encoded inside Basic auth.
 		config.basic_auth = Some((encode(username), Some(encode(password))));
 		let me = self.me(&config).await?;
@@ -369,6 +393,11 @@ impl Account {
 		}
 		let (config, jar) = self.client(settings)?;
 		let me = self.me(&config).await?;
+		if matches!(me, Me::LoggedOut) {
+			// VRChat ended the session; the tools stop being offered.
+			self.forget()?;
+			return Ok(None);
+		}
 		self.save(&jar)?;
 		Ok(match me {
 			Me::User(name) => Some(name),
@@ -474,8 +503,11 @@ impl Account {
 			.filter_map(Value::as_str)
 			.collect();
 		match status.as_u16() {
-			401 => "VRChat says the login has ended (401): log in again in Jarvis's settings."
-				.to_owned(),
+			401 => {
+				let _ = self.forget();
+				"VRChat says the login has ended (401): log in again in Jarvis's settings."
+					.to_owned()
+			}
 			429 => format!(
 				"VRChat is limiting requests (429): wait{} before asking again, and don't repeat calls.",
 				retry.map_or(String::new(), |seconds| format!(" {seconds} s"))
@@ -1115,6 +1147,49 @@ fn logs_in_with_a_code_and_reuses_the_session() {
 }
 
 #[test]
+fn logging_in_again_drops_the_old_session_but_keeps_the_device() {
+	let (mut account, session) = test_account("relogin");
+	std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+	std::fs::write(&session, "auth=old; twoFactorAuth=device").unwrap();
+	let (url, server) = fake_vrchat(vec![
+		(
+			200,
+			"auth=new; Path=/",
+			serde_json::json!({"displayName": "Other"}),
+		),
+		// A wrong password: no `auth` cookie, so no session is left behind.
+		(401, "", serde_json::json!({"error": "no"})),
+	]);
+	account.base = url;
+	let settings = settings();
+	let runtime = crate::runtime().unwrap();
+	let login = runtime
+		.block_on(account.login(&settings, "other", "pw"))
+		.unwrap();
+	assert_eq!(login, Login::LoggedIn("Other".into()));
+	assert!(
+		std::fs::read_to_string(&session)
+			.unwrap()
+			.contains("auth=new")
+	);
+	std::fs::write(&session, "twoFactorAuth=device").unwrap();
+	assert!(
+		runtime
+			.block_on(account.login(&settings, "other", "wrong"))
+			.is_err()
+	);
+	assert!(!session.exists());
+	let requests = server.join().unwrap();
+	assert!(
+		requests[0].contains("twoFactorAuth=device"),
+		"{}",
+		requests[0]
+	);
+	assert!(!requests[0].contains("auth=old"), "{}", requests[0]);
+	let _ = std::fs::remove_dir_all(session.parent().unwrap());
+}
+
+#[test]
 fn calls_operations_with_the_session_and_reports_limits() {
 	let (mut account, session) = test_account("call");
 	std::fs::create_dir_all(session.parent().unwrap()).unwrap();
@@ -1151,6 +1226,8 @@ fn calls_operations_with_the_session_and_reports_limits() {
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("(429)"));
 	fresh(&account);
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("log in again"));
+	// A session VRChat ended is forgotten, so the tools stop being offered.
+	assert!(!session.exists());
 	// Refused before any request.
 	assert!(
 		call(serde_json::json!({"operation_id": "unfriend", "path": {"userId": "usr_1"}}))

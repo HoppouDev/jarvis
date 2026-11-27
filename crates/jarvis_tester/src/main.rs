@@ -124,7 +124,15 @@ enum Entry {
 	Note(String),
 	/// An action Jarvis took while answering (`jarvis::Activity`): a tool call, a
 	/// web search or a size change.
-	Tool(Action),
+	/// Its screenshot moves to a shared buffer, which egui is handed every frame
+	/// without a copy.
+	Tool(Action, Option<std::sync::Arc<[u8]>>),
+}
+
+/// An action as a chat entry.
+fn tool_entry(mut action: Action) -> Entry {
+	let image = action.image.take().map(std::sync::Arc::from);
+	Entry::Tool(action, image)
 }
 
 struct App {
@@ -566,10 +574,10 @@ impl App {
 							Entry::Jarvis(text) => answer(ui, text),
 							Entry::Error(text) => error_box(ui, text),
 							Entry::Note(text) => note(ui, text),
-							Entry::Tool(_) => {
+							Entry::Tool(..) => {
 								// Back-to-back actions show as one box.
 								let end = (at..self.chat.len())
-									.find(|&i| !matches!(self.chat[i], Entry::Tool(_)))
+									.find(|&i| !matches!(self.chat[i], Entry::Tool(..)))
 									.unwrap_or(self.chat.len());
 								let run = &self.chat[at..end];
 								tool_calls(ui, run, at, self.chat_id, &mut self.expanded);
@@ -938,7 +946,7 @@ impl eframe::App for App {
 			for exchange in history.exchanges {
 				self.chat.push(Entry::You(exchange.question));
 				self.chat
-					.extend(exchange.actions.into_iter().map(Entry::Tool));
+					.extend(exchange.actions.into_iter().map(tool_entry));
 				self.chat.push(Entry::Jarvis(exchange.answer));
 			}
 		}
@@ -948,7 +956,7 @@ impl eframe::App for App {
 				// Spent whatever chat it was for.
 				Progress::Cost(cost) => self.session_cost += cost,
 				_ if chat != self.chat_id => {}
-				Progress::Action(action) => self.chat.push(Entry::Tool(action)),
+				Progress::Action(action) => self.chat.push(tool_entry(action)),
 				Progress::Text(text) => self.streaming = text,
 			}
 		}
@@ -1145,10 +1153,12 @@ fn tool_calls(
 			ui.set_width(ui.available_width());
 			ui.spacing_mut().item_spacing.y = 4.0;
 			for (offset, entry) in run.iter().enumerate() {
-				let Entry::Tool(action) = entry else { continue };
+				let Entry::Tool(action, image) = entry else {
+					continue;
+				};
 				let index = first + offset;
 				let open = expanded.contains(&index);
-				let more = !action.detail.is_empty() || action.image.is_some();
+				let more = !action.detail.is_empty() || image.is_some();
 				if tool_line(ui, &action.summary, more.then_some(open)).clicked()
 					&& !expanded.remove(&index)
 				{
@@ -1156,7 +1166,8 @@ fn tool_calls(
 				}
 				if open && more {
 					// Unique per chat and entry, as egui caches images by name.
-					tool_details(ui, action, &format!("bytes://action-{chat_id}-{index}.jpg"));
+					let name = format!("bytes://action-{chat_id}-{index}.jpg");
+					tool_details(ui, action, image.as_ref(), &name);
 				}
 			}
 		});
@@ -1165,7 +1176,12 @@ fn tool_calls(
 
 /// What an action sent and got: the image the model was sent, then the text in
 /// headed sections.
-fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
+fn tool_details(
+	ui: &mut egui::Ui,
+	action: &Action,
+	image: Option<&std::sync::Arc<[u8]>>,
+	image_name: &str,
+) {
 	egui::Frame::new()
 		.fill(BASE)
 		.corner_radius(ACTIONS_RADIUS - ACTIONS_MARGIN)
@@ -1173,20 +1189,20 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 		.show(ui, |ui| {
 			ui.set_width(ui.available_width());
 			ui.spacing_mut().item_spacing.y = 2.0;
-			if let Some(image) = &action.image {
+			if let Some(image) = image {
 				// Centred and scaled to fit, whole: never wider than the panel, never
 				// so tall that it pushes the conversation away.
 				ui.vertical_centered(|ui| {
 					ui.add(
-						egui::Image::from_bytes(image_name.to_owned(), image.clone())
-							.fit_to_exact_size(egui::vec2(
-								ui.available_width(),
-								DETAIL_IMAGE_HEIGHT,
-							))
-							.max_size(egui::vec2(ui.available_width(), DETAIL_IMAGE_HEIGHT))
-							.maintain_aspect_ratio(true)
-							// Nested in the panel's corners, with no margin left over.
-							.corner_radius(ACTIONS_RADIUS - 2 * ACTIONS_MARGIN),
+						egui::Image::from_bytes(
+							image_name.to_owned(),
+							egui::load::Bytes::Shared(image.clone()),
+						)
+						.fit_to_exact_size(egui::vec2(ui.available_width(), DETAIL_IMAGE_HEIGHT))
+						.max_size(egui::vec2(ui.available_width(), DETAIL_IMAGE_HEIGHT))
+						.maintain_aspect_ratio(true)
+						// Nested in the panel's corners, with no margin left over.
+						.corner_radius(ACTIONS_RADIUS - 2 * ACTIONS_MARGIN),
 					);
 				});
 			}
@@ -1194,7 +1210,7 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 			if sections.is_empty() {
 				return;
 			}
-			if action.image.is_some() {
+			if image.is_some() {
 				ui.add_space(f32::from(ACTIONS_MARGIN));
 			}
 			let output = egui::ScrollArea::vertical()
