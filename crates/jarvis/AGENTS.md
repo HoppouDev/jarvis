@@ -100,6 +100,9 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   a tool, not a preamble line, because a preamble that changes every minute
   would defeat the prompt cache. Every request therefore needs a model with
   tool calls.
+- `MAX_ROUNDS` is 10, room for a VRChat lookup. The last round (no tools)
+  adds `LAST_ROUND` to the preamble, telling the model to answer from what it
+  has: GLM answered nothing when cut off mid-search without it.
 - `fetch_pages` offers the `fetch_page` tool. `ask()` loops up to `MAX_ROUNDS`
   model calls: tool calls are answered with `fetch::page_text` (errors go back
   as text) until the model replies. Only the final question/answer joins the
@@ -165,8 +168,10 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   words; `vrchat_api_describe` lists an operation's parameters (path-level
   ones too), body and reply fields with `$ref`s named and one level deep;
   `vrchat_api_call` fills path parameters (percent-encoded), sends to the base
-  URL only, at most once a second, and gives the status and compact JSON (8000
-  characters). 401 and 429 get their own messages. Deprecated operations are
+  URL only, at most once a second, and gives the status and slimmed JSON
+  (`reply_text`: URL and empty fields dropped, `fields` keeps only the keys
+  asked for, lists cut at whole items past 8000 characters with "showing K of
+  N"). 401 and 429 get their own messages. Deprecated operations are
   left out. Refused: every `authentication` operation but `AUTH_READS`, always;
   `UNSAFE` (unfriend, block, delete, spend, group bans…) unless
   `vrchat_allow_unsafe` (off, so `Settings::default()` is safe too). A test

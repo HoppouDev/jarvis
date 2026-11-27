@@ -404,6 +404,13 @@ impl Account {
 			.and_then(|value| value.to_str().ok())
 			.map(str::to_owned);
 		let text = response.text().await.unwrap_or_default();
+		let fields: Vec<&str> = arguments
+			.get("fields")
+			.and_then(Value::as_array)
+			.into_iter()
+			.flatten()
+			.filter_map(Value::as_str)
+			.collect();
 		match status.as_u16() {
 			401 => "VRChat says the login has ended (401): log in again in Jarvis's settings."
 				.to_owned(),
@@ -411,7 +418,7 @@ impl Account {
 				"VRChat is limiting requests (429): wait{} before asking again, and don't repeat calls.",
 				retry.map_or(String::new(), |seconds| format!(" {seconds} s"))
 			),
-			_ => format!("VRChat answered {status}: {}", trim(&compact(&text))),
+			_ => format!("VRChat answered {status}: {}", reply_text(&text, &fields)),
 		}
 	}
 }
@@ -491,15 +498,99 @@ async fn pace() {
 	tokio::time::sleep(wait).await;
 }
 
-fn compact(text: &str) -> String {
-	serde_json::from_str::<Value>(text).map_or_else(|_| text.to_owned(), |value| value.to_string())
+/// A reply for the model: JSON slimmed (`slim`) and, past [`REPLY_CHARS`], cut
+/// at whole list items with a note on how many were left out; other text cut.
+fn reply_text(text: &str, fields: &[&str]) -> String {
+	let Ok(value) = serde_json::from_str::<Value>(text) else {
+		return trim(text);
+	};
+	let value = slim(value, fields, 0);
+	let Value::Array(items) = &value else {
+		return trim(&value.to_string());
+	};
+	let mut out = String::from("[");
+	for (count, item) in items.iter().enumerate() {
+		let item = item.to_string();
+		if out.len() + item.len() > REPLY_CHARS && count > 0 {
+			return format!(
+				"{out}] (showing {count} of {}; ask for fewer with `n`/`offset`, or only some \
+				 `fields`)",
+				items.len()
+			);
+		}
+		if count > 0 {
+			out.push(',');
+		}
+		out.push_str(&item);
+	}
+	trim(&(out + "]"))
+}
+
+/// `value` without what costs the model words and tells it nothing: image and
+/// other URLs, empty values. With `fields`, objects at the top (or in a top-level
+/// list) keep only those keys.
+fn slim(value: Value, fields: &[&str], depth: usize) -> Value {
+	match value {
+		Value::Object(object) => Value::Object(
+			object
+				.into_iter()
+				.filter(|(key, value)| {
+					let key_lower = key.to_lowercase();
+					let wanted = fields.is_empty() || depth > 1 || fields.contains(&key.as_str());
+					wanted
+						&& !(key_lower.ends_with("url") || key_lower.ends_with("thumbnail"))
+						&& !matches!(value, Value::Null)
+						&& value != "" && *value != Value::Array(Vec::new())
+				})
+				.map(|(key, value)| (key, slim(value, fields, depth + 1)))
+				.collect(),
+		),
+		// A top-level list's items count as the top.
+		Value::Array(items) => Value::Array(
+			items
+				.into_iter()
+				.map(|item| slim(item, fields, depth.max(1)))
+				.collect(),
+		),
+		other => other,
+	}
 }
 
 fn trim(text: &str) -> String {
 	match text.char_indices().nth(REPLY_CHARS) {
-		Some((at, _)) => format!("{}… (cut; ask for fewer results)", &text[..at]),
+		Some((at, _)) => format!(
+			"{}… (cut; ask for fewer results or only some `fields`)",
+			&text[..at]
+		),
 		None => text.to_owned(),
 	}
+}
+
+#[test]
+fn replies_are_slimmed_filtered_and_cut_at_whole_items() {
+	let friend = |i: usize| {
+		serde_json::json!({
+			"displayName": format!("friend{i}"), "bio": "hi", "imageUrl": "https://x/y.png",
+			"currentAvatarThumbnailImageUrl": "https://x", "note": "", "tags": [],
+			"location": "offline", "badges": [{"badgeImageUrl": "u", "badgeName": "b"}]
+		})
+	};
+	let one = serde_json::Value::Array(vec![friend(0)]).to_string();
+	assert_eq!(
+		reply_text(&one, &[]),
+		r#"[{"badges":[{"badgeName":"b"}],"bio":"hi","displayName":"friend0","location":"offline"}]"#
+	);
+	assert_eq!(
+		reply_text(&one, &["displayName", "bio"]),
+		r#"[{"bio":"hi","displayName":"friend0"}]"#
+	);
+	let many = serde_json::Value::Array((0..500).map(friend).collect()).to_string();
+	let cut = reply_text(&many, &["displayName"]);
+	assert!(cut.len() <= REPLY_CHARS + 200, "{}", cut.len());
+	assert!(
+		cut.contains("of 500;") && cut.contains(r#"{"displayName":"friend0"}"#),
+		"{cut}"
+	);
 }
 
 /// One operation of the spec.
@@ -752,7 +843,9 @@ pub(crate) fn tools() -> [ToolDefinition; 3] {
 			ToolName::new(SEARCH_TOOL).expect("non-empty tool name"),
 			"Find VRChat web API operations for the user's own VRChat account by keywords \
 			 (such as \"friends online\", \"world\", \"instance\", \"group members\"). Gives \
-			 operation ids; use vrchat_api_describe on one before calling it.",
+			 operation ids; use vrchat_api_describe on one before calling it. To find a \
+			 person, searchUsers by display name (its results include their bio); getFriends \
+			 lists online friends, or only offline ones with `offline` true.",
 			object(serde_json::json!({"query": {"type": "string"}}), &["query"]),
 		),
 		ToolDefinition::new(
@@ -766,15 +859,21 @@ pub(crate) fn tools() -> [ToolDefinition; 3] {
 		ToolDefinition::new(
 			ToolName::new(CALL_TOOL).expect("non-empty tool name"),
 			"Call a VRChat web API operation as the user, with the parameters \
-			 vrchat_api_describe listed: `path` and `query` by name, `body` as JSON. Ask for \
-			 only what you need and never repeat a call; VRChat limits request rates. Report \
-			 what changed when an operation acts on the account.",
+			 vrchat_api_describe listed: `path` and `query` by name, `body` as JSON, and \
+			 `fields` to get only the keys you need. Ask for only what you need and never \
+			 repeat a call; VRChat limits request rates. Report what changed when an \
+			 operation acts on the account.",
 			object(
 				serde_json::json!({
 					"operation_id": {"type": "string"},
 					"path": {"type": "object"},
 					"query": {"type": "object"},
-					"body": {"type": "object"}
+					"body": {"type": "object"},
+					"fields": {
+						"type": "array",
+						"items": {"type": "string"},
+						"description": "Only these keys of each object returned, such as [\"displayName\", \"bio\"]"
+					}
 				}),
 				&["operation_id"],
 			),

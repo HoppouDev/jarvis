@@ -637,8 +637,14 @@ fn only_a_different_api_or_model_counts_as_a_switch() {
 	assert!(!switched_model(&mut last, &settings("b", "n", false)));
 }
 
-/// Model rounds per question: answers, or tool calls followed by an answer.
-const MAX_ROUNDS: usize = 6;
+/// Model rounds per question: answers, or tool calls followed by an answer. Room
+/// for a VRChat lookup (search, describe, a call or two) and a retry.
+const MAX_ROUNDS: usize = 10;
+
+/// Added to the preamble on the last round, which allows no tools: without it some
+/// models (GLM) answered nothing when cut off mid-search.
+const LAST_ROUND: &str = " You can't use tools any more for this question: answer now \
+	from what you found, or say briefly what you couldn't find.";
 
 fn fetch_tool() -> ToolDefinition {
 	ToolDefinition::new(
@@ -1281,9 +1287,15 @@ async fn ask(
 		// The definitions stay: Anthropic rejects tool history without them.
 		let last = round == MAX_ROUNDS;
 		let (prompt, earlier) = turns.split_last().expect("the question is always there");
+		// Only the last round's preamble differs, so the others keep the cached prefix.
+		let preamble = if last {
+			format!("{PREAMBLE}{LAST_ROUND}")
+		} else {
+			PREAMBLE.to_owned()
+		};
 		let mut request = CompletionRequest::new(prompt.clone())
 			.messages(history.iter().chain(earlier).cloned())
-			.preamble(PREAMBLE)
+			.preamble(preamble)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
 		if settings.screenshot && cfg!(any(target_os = "linux", windows)) {
@@ -1378,9 +1390,11 @@ async fn ask(
 			anyhow::ensure!(
 				!text.is_empty(),
 				"{}",
-				last_failure
-					.as_deref()
-					.unwrap_or("Jarvis returned no answer")
+				last_failure.as_deref().unwrap_or(if round > 1 {
+					"Jarvis used its tools but gave no answer"
+				} else {
+					"Jarvis returned no answer"
+				})
 			);
 			return Ok(text);
 		}
@@ -2130,4 +2144,15 @@ fn the_last_round_forbids_tool_calls_so_the_model_answers() {
 	let last = body(MAX_ROUNDS - 1);
 	assert_eq!(last["tool_choice"], "none", "{last}");
 	assert!(last["tools"].is_array(), "{last}");
+	// Only the last round is told to answer now.
+	assert!(
+		last["messages"]
+			.to_string()
+			.contains("can't use tools any more")
+	);
+	assert!(
+		!body(0)["messages"]
+			.to_string()
+			.contains("can't use tools any more")
+	);
 }
