@@ -17,6 +17,7 @@ dirs = "7.0.0"
 eframe = "0.37.0"
 egui-lucide = "0.2.0"
 egui_extras = { version = "0.37.0", features = ["svg"] }
+futures-util = { version = "0.3.34", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 # Matches poibox's openxr 0.21 (only one openxr-sys may link the loader per build).
 openxr-sys = "0.13.1"

@@ -14,11 +14,13 @@ mod desktop;
 mod desktop;
 mod fetch;
 mod memory;
+use futures_util::StreamExt as _;
 use rig_core::completion::message::{
 	AssistantContent, ToolCall, ToolChoice, ToolName, ToolResultContent,
 };
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
+use rig_core::streaming::{Item, StreamEvent};
 
 /// The VR layer that lets Jarvis see (Linux and Windows); the host app installs it.
 pub use jarvis_vr_capture as vr_capture;
@@ -308,9 +310,19 @@ pub fn correct_command(text: &str) -> Option<String> {
 
 type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 
-/// Called on Jarvis's thread with one line per action taken while answering: each
-/// tool call (`name key=value…: outcome`), OpenRouter web searches and size changes.
-pub type Activity = Box<dyn Fn(String) + Send>;
+/// What Jarvis reports while answering, for a host that shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Progress {
+	/// One action: a tool call (`name key=value…: outcome`), an OpenRouter web search
+	/// or a size change.
+	Action(String),
+	/// The answer so far as it streams in, as plain as the final one. Empty when
+	/// what streamed turned into tool calls instead, so a host clears it.
+	Text(String),
+}
+
+/// Called on Jarvis's thread with each [`Progress`] while answering.
+pub type Activity = Box<dyn Fn(Progress) + Send>;
 
 /// The conversation so far, for a host to show after a restart.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -406,9 +418,11 @@ impl Jarvis {
 				let history = memory.messages();
 				// The host hears each action as it happens; memory keeps them with the answer.
 				let actions = std::cell::RefCell::new(Vec::new());
-				let record = |line: String| {
-					actions.borrow_mut().push(line.clone());
-					activity(line);
+				let record = |progress: Progress| {
+					if let Progress::Action(line) = &progress {
+						actions.borrow_mut().push(line.clone());
+					}
+					activity(progress);
 				};
 				let answer = runtime.block_on(async {
 					let key = (settings.base_url.clone(), settings.model.clone());
@@ -824,7 +838,7 @@ fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
 	Ok(target)
 }
 
-async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(String)) -> anyhow::Result<String> {
+async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(Progress)) -> anyhow::Result<String> {
 	let listing = osc.query("/avatar").await.map_err(anyhow::Error::msg)?;
 	let target = match resized_height(&listing, delta) {
 		Ok(target) => target,
@@ -832,10 +846,10 @@ async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(String)) -> anyhow:
 		Err(why) => return Ok(why),
 	};
 	let sent = osc.send("/avatar/eyeheight", OscValue::Float(target)).await;
-	activity(format!(
+	activity(Progress::Action(format!(
 		"resize /avatar/eyeheight={target:.2}: {}",
 		sent.as_ref().err().map_or("ok", String::as_str)
-	));
+	)));
 	sent.map_err(anyhow::Error::msg)?;
 	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
 	Ok(format!("{verb} to {target:.1} meters."))
@@ -1131,7 +1145,7 @@ async fn ask(
 	history: &[Message],
 	question: &str,
 	max_output: Option<u32>,
-	activity: &dyn Fn(String),
+	activity: &dyn Fn(Progress),
 ) -> anyhow::Result<String> {
 	anyhow::ensure!(
 		!settings.key.is_empty(),
@@ -1207,11 +1221,25 @@ async fn ask(
 		if !extra.is_empty() {
 			request = request.additional_params(serde_json::Value::Object(extra));
 		}
-		let response = tokio::time::timeout(Duration::from_secs(60), model.call(request))
+		// Streamed, so the host can show the answer as it arrives; `finish` then
+		// gives the same response a plain call would.
+		let mut stream = model.stream(request)?;
+		let mut streamed = String::new();
+		let read = async {
+			while let Some(item) = stream.next().await {
+				if let Item::Event(StreamEvent::Text { text, .. }) = item? {
+					streamed.push_str(&text);
+					activity(Progress::Text(plain(&streamed)));
+				}
+			}
+			anyhow::Ok(())
+		};
+		tokio::time::timeout(Duration::from_secs(60), read)
 			.await
 			.context("Jarvis timed out")??;
+		let response = stream.finish().await?;
 		if let Some(searches) = web_searches(&response.raw) {
-			activity(searches);
+			activity(Progress::Action(searches));
 		}
 		let calls: Vec<_> = response
 			.choice
@@ -1221,6 +1249,10 @@ async fn ask(
 				_ => None,
 			})
 			.collect();
+		if !calls.is_empty() && !streamed.is_empty() {
+			// What streamed was a preface to tool calls, not the answer.
+			activity(Progress::Text(String::new()));
+		}
 		if calls.is_empty() {
 			let text = plain(&response.text());
 			anyhow::ensure!(
@@ -1243,7 +1275,10 @@ async fn ask(
 					last_failure = Some(text.to_owned());
 				}
 				// The caption names what was seen ("The user's left eye in VR, now:").
-				activity(format!("{described}: {}", text.trim_end_matches(", now:")));
+				activity(Progress::Action(format!(
+					"{described}: {}",
+					text.trim_end_matches(", now:")
+				)));
 				results.push(call.result(content));
 				continue;
 			}
@@ -1257,10 +1292,10 @@ async fn ask(
 			if failed {
 				last_failure = Some(text.clone());
 			}
-			activity(format!(
+			activity(Progress::Action(format!(
 				"{described}: {}",
 				if failed { text.as_str() } else { "ok" }
-			));
+			)));
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
 		turns.push(Message::from(response.choice.clone()));
@@ -1626,6 +1661,18 @@ fn fake_chat_server(
 			} else {
 				"stop"
 			};
+			let streaming = serde_json::from_slice::<serde_json::Value>(&body)
+				.is_ok_and(|request| request["stream"] == true);
+			if streaming {
+				write!(
+					reader.get_mut(),
+					"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{}",
+					sse_chunks(&message, finish)
+				)
+				.unwrap();
+				bodies.push(String::from_utf8(body).unwrap());
+				continue;
+			}
 			let reply = serde_json::json!({
 				"id": "test", "object": "chat.completion", "created": 0, "model": "test",
 				"choices": [{"index": 0, "finish_reason": finish, "message": message}],
@@ -1643,6 +1690,53 @@ fn fake_chat_server(
 		bodies
 	});
 	(url, server)
+}
+
+/// `message` as a streamed reply: text in two pieces (so streaming shows), tool
+/// calls whole, then the finish with usage and `[DONE]`.
+#[cfg(test)]
+fn sse_chunks(message: &serde_json::Value, finish: &str) -> String {
+	let chunk = |delta: serde_json::Value, finish: Option<&str>| {
+		let mut chunk = serde_json::json!({
+			"id": "test", "object": "chat.completion.chunk", "created": 0, "model": "test",
+			"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+		});
+		if finish.is_some() {
+			chunk["usage"] =
+				serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+		}
+		format!("data: {chunk}\n\n")
+	};
+	let mut out = String::new();
+	if let Some(text) = message["content"].as_str() {
+		let half = text
+			.char_indices()
+			.nth(text.chars().count() / 2)
+			.map_or(0, |(at, _)| at);
+		for piece in [&text[..half], &text[half..]] {
+			out += &chunk(
+				serde_json::json!({"role": "assistant", "content": piece}),
+				None,
+			);
+		}
+	}
+	if let Some(calls) = message["tool_calls"].as_array() {
+		let calls: Vec<_> = calls
+			.iter()
+			.enumerate()
+			.map(|(index, call)| {
+				let mut call = call.clone();
+				call["index"] = index.into();
+				call
+			})
+			.collect();
+		out += &chunk(
+			serde_json::json!({"role": "assistant", "tool_calls": calls}),
+			None,
+		);
+	}
+	out += &chunk(serde_json::json!({}), Some(finish));
+	out + "data: [DONE]\n\n"
 }
 
 #[cfg(test)]
@@ -1762,6 +1856,54 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 		// Anthropic through OpenRouter caches only when asked.
 		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}
+}
+
+#[test]
+fn streams_the_answer_and_clears_a_preface_to_tool_calls() {
+	let preface = serde_json::json!({"role": "assistant", "content": "Let me check.", "tool_calls": [{
+		"id": "call", "type": "function", "function": {"name": TIME_TOOL, "arguments": "{}"}
+	}]});
+	let (url, server) = fake_chat_server(vec![preface, answer("It is noon.")]);
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let progress = std::cell::RefCell::new(Vec::new());
+	let reply = runtime()
+		.unwrap()
+		.block_on(ask(&settings, None, &[], "Time?", None, &|p| {
+			progress.borrow_mut().push(p)
+		}))
+		.unwrap();
+	assert_eq!(reply, "It is noon.");
+	server.join().unwrap();
+	let progress = progress.into_inner();
+	let text = |s: &str| Progress::Text(s.into());
+	let texts: Vec<_> = progress
+		.iter()
+		.filter(|p| matches!(p, Progress::Text(_)))
+		.cloned()
+		.collect();
+	// Each piece grows the text; the preface is cleared once it turns into a call.
+	assert_eq!(
+		texts,
+		[
+			text("Let me"),
+			text("Let me check."),
+			text(""),
+			text("It is"),
+			text("It is noon.")
+		]
+	);
+	let time = progress
+		.iter()
+		.position(|p| matches!(p, Progress::Action(a) if a.starts_with("current_time")));
+	assert!(
+		time.is_some_and(|at| progress[at - 1] == text("")),
+		"{progress:?}"
+	);
 }
 
 #[test]

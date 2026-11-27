@@ -131,8 +131,17 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   plugins adding them.
 - Defaults: OpenRouter (`DEFAULT_BASE_URL`) and `anthropic/claude-haiku-5.5`;
   `nitro` appends OpenRouter's `:nitro` throughput routing to the model id.
-- `ask_with_activity` (`ask` passes a no-op) reports each action as one line on
-  the worker thread: tool calls as `name key=value…: ok` or the failure text
+- Each model round is streamed (`Model::stream`, read with `futures-util`'s
+  `StreamExt`; 60 s for the whole reply), then `finish` gives the same
+  `CompletionResponse` a call would, so tool calls and `web_searches` read it
+  as before; rig rebuilds the chunks into the `chat.completion` document. The
+  fake test server answers `"stream": true` requests with SSE chunks
+  (`sse_chunks`, text in two pieces).
+- `ask_with_activity` (`ask` passes a no-op) sends `Progress` on the worker
+  thread: `Progress::Text` with the answer so far after each streamed piece
+  (through `plain`), and an empty one when a round's text turns into tool
+  calls, so hosts clear it; and `Progress::Action` for each action, one line
+  each: tool calls as `name key=value…: ok` or the failure text
   (`describe_call`), screenshots with their caption, size commands as
   `resize /avatar/eyeheight=…`, and OpenRouter web searches from the raw
   response (`web_searches`: `usage.server_tool_use.web_search_requests` and the

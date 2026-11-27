@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, RichText};
 use egui_lucide::Lucide;
-use jarvis::{BoxFuture, History, Jarvis, ModelInfo, Osc, OscValue, Settings};
+use jarvis::{BoxFuture, History, Jarvis, ModelInfo, Osc, OscValue, Progress, Settings};
 use poibox_osc::{Chatbox, Value};
 // Colour roles, kept the same everywhere: TEXT for main text, SUBTEXT for
 // secondary text and every control's icons, OVERLAY0 for hints and disabled
@@ -40,7 +40,7 @@ impl Osc for PoiboxOsc {
 type Answer = (u64, Result<String, String>);
 
 /// One of Jarvis's actions, tagged with its chat like an answer.
-type Action = (u64, String);
+type Action = (u64, Progress);
 
 /// The saved conversation, tagged with the chat it was asked for.
 type Resumed = (u64, History);
@@ -105,6 +105,8 @@ struct App {
 	saved: Settings,
 	/// Why the settings couldn't be saved, shown on the settings page.
 	save_error: Option<String>,
+	/// The answer as it streams in, shown in place of "Thinking…".
+	streaming: String,
 }
 
 impl App {
@@ -123,6 +125,7 @@ impl App {
 			settings: settings.clone(),
 			saved: settings,
 			save_error: None,
+			streaming: String::new(),
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -184,6 +187,7 @@ impl App {
 			return;
 		}
 		self.chat.push(Entry::You(text.clone()));
+		self.streaming.clear();
 		let (tx, ctx, chat) = (self.replies.0.clone(), ctx.clone(), self.chat_id);
 		let (actions, repaint) = (self.actions.0.clone(), ctx.clone());
 		self.waiting += 1;
@@ -446,7 +450,9 @@ impl App {
 							Entry::Tool(_) => tool_calls(ui, run),
 						}
 					}
-					if self.waiting > 0 {
+					if self.waiting > 0 && !self.streaming.is_empty() {
+						answer(ui, &self.streaming);
+					} else if self.waiting > 0 {
 						ui.horizontal(|ui| {
 							ui.add(egui::Spinner::new().size(14.0).color(SUBTEXT));
 							ui.label(RichText::new("Thinking…").color(SUBTEXT));
@@ -615,21 +621,27 @@ impl eframe::App for App {
 				self.chat.push(Entry::Jarvis(exchange.answer));
 			}
 		}
+		// Before the answers: the last streamed text arrives before its answer.
+		for (chat, progress) in self.actions.1.try_iter() {
+			if chat != self.chat_id {
+				continue;
+			}
+			match progress {
+				Progress::Action(action) => self.chat.push(Entry::Tool(action)),
+				Progress::Text(text) => self.streaming = text,
+			}
+		}
 		while let Ok((chat, reply)) = self.replies.1.try_recv() {
 			self.waiting -= 1;
 			if chat != self.chat_id {
 				continue;
 			}
+			self.streaming.clear();
 			self.chat
 				.push(reply.map_or_else(Entry::Error, Entry::Jarvis));
 		}
 		if let Ok(models) = self.models_rx.try_recv() {
 			self.models = models;
-		}
-		for (chat, action) in self.actions.1.try_iter() {
-			if chat == self.chat_id {
-				self.chat.push(Entry::Tool(action));
-			}
 		}
 
 		let page = egui::Frame::new().fill(BASE);
