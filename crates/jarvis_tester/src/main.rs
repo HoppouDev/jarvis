@@ -809,8 +809,8 @@ fn tool_calls(
 ) {
 	egui::Frame::new()
 		.fill(MANTLE)
-		.corner_radius(10)
-		.inner_margin(egui::Margin::symmetric(10, 6))
+		.corner_radius(ACTIONS_RADIUS)
+		.inner_margin(egui::Margin::same(ACTIONS_MARGIN as i8))
 		.show(ui, |ui| {
 			// The column's full width, whatever the lines' length.
 			ui.set_width(ui.available_width());
@@ -834,14 +834,16 @@ fn tool_calls(
 	ui.add_space(8.0);
 }
 
-/// What an action sent and got: the image the model was sent, then the text.
+/// What an action sent and got: the image the model was sent, then the text in
+/// headed sections.
 fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 	egui::Frame::new()
 		.fill(BASE)
-		.corner_radius(6)
-		.inner_margin(8)
+		.corner_radius(ACTIONS_RADIUS - ACTIONS_MARGIN)
+		.inner_margin(egui::Margin::same(ACTIONS_MARGIN as i8))
 		.show(ui, |ui| {
 			ui.set_width(ui.available_width());
+			ui.spacing_mut().item_spacing.y = 2.0;
 			if let Some(image) = &action.image {
 				// Centred and scaled to fit, whole: never wider than the panel, never
 				// so tall that it pushes the conversation away.
@@ -854,33 +856,91 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 							))
 							.max_size(egui::vec2(ui.available_width(), DETAIL_IMAGE_HEIGHT))
 							.maintain_aspect_ratio(true)
-							.corner_radius(4),
+							// Nested in the panel's corners, with no margin left over.
+							.corner_radius(ACTIONS_RADIUS - 2 * ACTIONS_MARGIN),
 					);
 				});
-				if !action.detail.is_empty() {
-					ui.add_space(6.0);
-				}
 			}
-			if !action.detail.is_empty() {
-				egui::ScrollArea::vertical()
-					.id_salt(image_name)
-					.max_height(240.0)
-					// The panel's full width, so the scrollbar sits at its edge.
-					.auto_shrink([false, true])
-					.show(ui, |ui| {
+			let sections = detail_sections(&action.detail);
+			if sections.is_empty() {
+				return;
+			}
+			if action.image.is_some() {
+				ui.add_space(f32::from(ACTIONS_MARGIN));
+			}
+			egui::ScrollArea::vertical()
+				.id_salt(image_name)
+				.max_height(240.0)
+				// The panel's full width, so the scrollbar sits at its edge.
+				.auto_shrink([false, true])
+				.show(ui, |ui| {
+					for (at, (heading, body)) in sections.into_iter().enumerate() {
+						if at > 0 {
+							ui.add_space(f32::from(ACTIONS_MARGIN));
+						}
+						if let Some(heading) = heading {
+							ui.label(RichText::new(heading).small().strong().color(TEXT));
+						}
 						ui.add(
 							egui::Label::new(
-								RichText::new(&action.detail)
-									.monospace()
-									.small()
-									.color(SUBTEXT),
+								RichText::new(body).monospace().small().color(SUBTEXT),
 							)
 							.wrap()
 							.selectable(true),
 						);
-					});
-			}
+					}
+				});
 		});
+}
+
+/// Corner radius of an action box; the details panel and its image nest inside
+/// it, each smaller by the margin around it, so the gaps stay even round corners.
+const ACTIONS_RADIUS: u8 = 14;
+/// The one margin inside an action box and its details panel, on every side.
+const ACTIONS_MARGIN: u8 = 6;
+
+/// `detail` split at its headings (`Arguments:`, `Result:`, `Sources cited:`) into
+/// (heading, text) pairs; text before any heading has none. Empty sections, and
+/// the `{}` of a call without arguments in details saved before they were left
+/// out, are dropped.
+fn detail_sections(detail: &str) -> Vec<(Option<&str>, &str)> {
+	const HEADINGS: [&str; 3] = ["Arguments:", "Result:", "Sources cited:"];
+	let mut sections = Vec::new();
+	let mut heading = None;
+	let mut start = 0;
+	let mut offset = 0;
+	for line in detail.split_inclusive('\n') {
+		let trimmed = line.trim_end();
+		if HEADINGS.contains(&trimmed) {
+			sections.push((heading, &detail[start..offset]));
+			heading = Some(trimmed.trim_end_matches(':'));
+			start = offset + line.len();
+		}
+		offset += line.len();
+	}
+	sections.push((heading, &detail[start..]));
+	sections
+		.into_iter()
+		.map(|(heading, body)| (heading, body.trim()))
+		.filter(|(_, body)| !body.is_empty() && *body != "{}")
+		.collect()
+}
+
+#[test]
+fn splits_details_into_headed_sections() {
+	assert_eq!(
+		detail_sections("Arguments:\n{\n  \"url\": \"a\"\n}\n\nResult:\nok"),
+		[
+			(Some("Arguments"), "{\n  \"url\": \"a\"\n}"),
+			(Some("Result"), "ok")
+		]
+	);
+	assert_eq!(
+		detail_sections("Arguments:\n{}\n\nResult:\nVRChat's window"),
+		[(Some("Result"), "VRChat's window")]
+	);
+	assert_eq!(detail_sections("noon"), [(None, "noon")]);
+	assert!(detail_sections("").is_empty());
 }
 
 /// Tallest a screenshot shows in an action's details.
