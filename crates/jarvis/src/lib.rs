@@ -14,6 +14,7 @@ mod desktop;
 mod desktop;
 mod fetch;
 mod memory;
+pub mod vrchat;
 use futures_util::StreamExt as _;
 use rig_core::completion::message::{
 	AssistantContent, ToolCall, ToolChoice, ToolName, ToolResultContent,
@@ -89,6 +90,14 @@ pub struct Settings {
 	/// (refused by models whose [`Reasoning::mandatory`] is set), or one of the
 	/// model's [`Reasoning::efforts`].
 	pub reasoning: String,
+	/// Offer the VRChat web API tools (search, describe, call), once logged in with
+	/// [`vrchat::login`].
+	pub vrchat_api: bool,
+	/// Let the VRChat tools unfriend, block, delete, spend and the like; off, those
+	/// operations are refused. Account-security ones are refused either way.
+	pub vrchat_allow_unsafe: bool,
+	/// The contact VRChat asks every app to put in its User-Agent (an email).
+	pub vrchat_contact: String,
 	/// Never written to the config file: [`load_key`] and [`save_key`] keep it apart.
 	#[serde(skip)]
 	pub key: String,
@@ -1063,11 +1072,14 @@ fn inflate_and_deflate_change_eye_height_within_limits() {
 }
 
 /// Runs one tool call; every outcome, errors included, is text for the model.
-async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>) -> String {
+async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Settings) -> String {
 	let arguments = &call.function.arguments;
 	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
 	match (call.function.name.as_str(), osc) {
 		(TIME_TOOL, _) => time_report(chrono::Utc::now(), text("utc_offset")),
+		(name @ (vrchat::SEARCH_TOOL | vrchat::DESCRIBE_TOOL | vrchat::CALL_TOOL), _) => {
+			vrchat::run(name, arguments, settings).await
+		}
 		(FETCH_TOOL, _) => match text("url") {
 			Some(url) => {
 				tracing::info!(url = %url, "Jarvis is reading a page");
@@ -1283,6 +1295,9 @@ async fn ask(
 		if settings.osc_tools && osc.is_some() {
 			request = request.tools(osc_tools());
 		}
+		if settings.vrchat_api && vrchat::has_session() {
+			request = request.tools(vrchat::tools());
+		}
 		if last {
 			request = request.tool_choice(ToolChoice::None);
 		}
@@ -1389,7 +1404,7 @@ async fn ask(
 				continue;
 			}
 			// Failures go back to the model as text, so it can answer without them.
-			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc))
+			let text = tokio::time::timeout(Duration::from_secs(20), run_tool(call, osc, settings))
 				.await
 				.unwrap_or_else(|_| "The tool took too long and was stopped.".to_owned());
 			let failed = ["Could not", "Missing", "The tool took too long"]
@@ -1986,6 +2001,9 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 			osc_tools: false,
 			memory: false,
 			screenshot: false,
+			vrchat_api: false,
+			vrchat_allow_unsafe: false,
+			vrchat_contact: String::new(),
 			reasoning: "low".into(),
 			key: "test-key".into(),
 		};

@@ -158,6 +158,28 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   base64 strings there (`base64_image`); entries saved as plain summary lines
   before details were kept still load (`SavedAction`). An unreadable file only
   loses the actions.
+- `vrchat.rs` (`Settings::vrchat_api`): VRChat's web API as three tools,
+  offered once a session exists. `vrchat_api_search` scores the operations of
+  the bundled spec (`assets/vrchat-openapi-3.0.json`, v1.23.0, MIT, license
+  beside it; the version the `vrchatapi` crate is generated from) by query
+  words; `vrchat_api_describe` lists an operation's parameters (path-level
+  ones too), body and reply fields with `$ref`s named and one level deep;
+  `vrchat_api_call` fills path parameters (percent-encoded), sends to the base
+  URL only, at most once a second, and gives the status and compact JSON (8000
+  characters). 401 and 429 get their own messages. Deprecated operations are
+  left out. Refused: every `authentication` operation but `AUTH_READS`, always;
+  `UNSAFE` (unfriend, block, delete, spend, group bans…) unless
+  `vrchat_allow_unsafe` (off, so `Settings::default()` is safe too). A test
+  checks every listed id is in the spec. Login (`login`, `verify`, `status`,
+  `logout`, blocking) uses a `vrchatapi` `Configuration` whose client keeps
+  cookies in a `reqwest` `Jar`; the cookies (`auth`, `twoFactorAuth`) go to
+  `<config dir>/poibox/vrchat.session` (0600) and the password is never
+  stored. Basic auth sends both percent-encoded, as VRChat wants. `/auth/user`
+  is read loosely (`displayName`, `requiresTwoFactorAuth`) rather than as the
+  crate's full `CurrentUser`, so model drift can't break logging in; the 2FA
+  verify calls are the crate's. The User-Agent is `poibox-jarvis/<version>
+  <vrchat_contact>`; with no contact everything refuses. Tests use a fake
+  server (`fake_vrchat`) and a temp session file.
 - `Jarvis::clear` forgets this run's conversation but keeps the saved one
   (`Memory::clear`). Before each question `supported_reasoning` drops an effort
   the model's listing doesn't accept (not in `efforts`, or `off` when

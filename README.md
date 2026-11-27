@@ -10,6 +10,9 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
   reading public web pages, the date and time at any UTC offset, reading and
   setting avatar parameters over OSCQuery, and screenshots of what the user
   sees: their left eye in VR, or VRChat's window (Linux and Windows).
+- VRChat's web API, once logged in: Jarvis looks operations up in the bundled
+  spec and calls them as you, with unsafe ones (unfriending, blocking,
+  deleting, spending) blocked unless allowed.
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m without
   calling the model.
 - Memory with rig-memory: conversations are kept between runs and summarized

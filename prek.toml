@@ -2,7 +2,8 @@
 # See https://prek.j178.dev for more information.
 #:schema https://www.schemastore.org/prek.json
 
-exclude = '^Cargo\.lock$'
+# Cargo.lock is generated; the assets are vendored files kept byte for byte.
+exclude = '^(Cargo\.lock|crates/jarvis/assets/.*)$'
 
 [[repos]]
 repo = "builtin"

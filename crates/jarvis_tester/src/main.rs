@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, RichText};
 use egui_lucide::Lucide;
+use jarvis::vrchat::CodeKind;
 use jarvis::{Action, BoxFuture, History, Jarvis, ModelInfo, Osc, OscValue, Progress, Settings};
 use poibox_osc::{Chatbox, Value};
 // Colour roles, kept the same everywhere: TEXT for main text, SUBTEXT for
@@ -38,6 +39,53 @@ impl Osc for PoiboxOsc {
 /// Jarvis's answer, or the error it gave.
 /// Tagged with the chat it was asked in (see `App::chat_id`).
 type Answer = (u64, Result<String, String>);
+
+/// Where the VRChat login stands.
+#[derive(Default)]
+enum VrchatLogin {
+	#[default]
+	LoggedOut,
+	NeedsCode(Vec<CodeKind>),
+	LoggedIn(String),
+}
+
+/// The VRChat card's state. The password is kept only until the login step that
+/// uses it finishes.
+struct VrchatUi {
+	login: VrchatLogin,
+	username: String,
+	password: String,
+	code: String,
+	/// The code source picked, when VRChat offers more than one.
+	kind: Option<CodeKind>,
+	busy: bool,
+	error: Option<String>,
+	rx: Receiver<Result<VrchatLogin, String>>,
+}
+
+impl Default for VrchatUi {
+	fn default() -> Self {
+		Self {
+			login: VrchatLogin::default(),
+			username: String::new(),
+			password: String::new(),
+			code: String::new(),
+			kind: None,
+			busy: false,
+			error: None,
+			rx: channel().1,
+		}
+	}
+}
+
+/// Where a code of `kind` comes from, for the card's choice.
+fn code_source(kind: CodeKind) -> &'static str {
+	match kind {
+		CodeKind::Totp => "Authenticator app",
+		CodeKind::Email => "Email",
+		CodeKind::Recovery => "Recovery code",
+	}
+}
 
 /// Jarvis's progress (actions, streamed text), tagged with its chat like an answer.
 type Reported = (u64, Progress);
@@ -112,6 +160,7 @@ struct App {
 	seen: (usize, usize, usize),
 	/// The conversation was scrolled to its end last frame.
 	at_end: bool,
+	vrchat: VrchatUi,
 	/// The chat entries (actions) whose details are open.
 	expanded: std::collections::HashSet<usize>,
 }
@@ -136,6 +185,7 @@ impl App {
 			expanded: Default::default(),
 			seen: (0, 0, 0),
 			at_end: true,
+			vrchat: VrchatUi::default(),
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -152,6 +202,14 @@ impl App {
 		};
 		app.load_models(ctx);
 		app.resume(ctx);
+		if !app.settings.vrchat_contact.trim().is_empty() {
+			app.vrchat_task(ctx, |settings| {
+				Ok(match jarvis::vrchat::status(settings)? {
+					Some(name) => VrchatLogin::LoggedIn(name),
+					None => VrchatLogin::LoggedOut,
+				})
+			});
+		}
 		app
 	}
 
@@ -493,6 +551,155 @@ impl App {
 			>= output.content_size.y - 24.0;
 	}
 
+	/// Runs a VRChat login step off the UI thread (they block on the network), with
+	/// the result picked up in `ui`.
+	fn vrchat_task(
+		&mut self,
+		ctx: &egui::Context,
+		task: impl FnOnce(&Settings) -> anyhow::Result<VrchatLogin> + Send + 'static,
+	) {
+		let (tx, rx) = channel();
+		self.vrchat.rx = rx;
+		self.vrchat.busy = true;
+		self.vrchat.error = None;
+		let (settings, ctx) = (self.settings.clone(), ctx.clone());
+		std::thread::spawn(move || {
+			let _ = tx.send(task(&settings).map_err(|error| format!("{error:#}")));
+			ctx.request_repaint();
+		});
+	}
+
+	/// The VRChat card: a contact, then logging in (with a code when VRChat asks)
+	/// or who is logged in, and the tool's switches.
+	fn vrchat_card(&mut self, ui: &mut egui::Ui) {
+		enum Step {
+			Login(String, String),
+			Verify(CodeKind, String),
+			Logout,
+		}
+		let mut step = None;
+		let ui_state = &mut self.vrchat;
+		let s = &mut self.settings;
+		card(ui, Lucide::Users, "VRChat", |ui| {
+			field_label(ui, "Contact email");
+			text_field(ui, &mut s.vrchat_contact, false, "you@example.com", None);
+			ui.label(
+				RichText::new(
+					"VRChat asks every app to name a contact; it goes with each request.",
+				)
+				.small()
+				.color(OVERLAY0),
+			);
+			ui.add_space(6.0);
+			let ready = !s.vrchat_contact.trim().is_empty() && !ui_state.busy;
+			match &ui_state.login {
+				VrchatLogin::LoggedIn(name) => {
+					ui.horizontal(|ui| {
+						ui.add(Lucide::Check.size(14.0).color(MAUVE));
+						ui.label(RichText::new(format!("Logged in as {name}")).color(SUBTEXT));
+						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+							let button = egui::Button::image_and_text(
+								Lucide::LogOut.size(14.0).color(SUBTEXT).image(),
+								"Log out",
+							);
+							if ui.add_enabled(!ui_state.busy, button).clicked() {
+								step = Some(Step::Logout);
+							}
+						});
+					});
+				}
+				VrchatLogin::NeedsCode(kinds) => {
+					let kind = ui_state
+						.kind
+						.filter(|kind| kinds.contains(kind))
+						.or_else(|| kinds.first().copied())
+						.unwrap_or(CodeKind::Totp);
+					field_label(ui, "VRChat wants a code from");
+					ui.horizontal(|ui| {
+						for &option in kinds {
+							if ui
+								.selectable_label(option == kind, code_source(option))
+								.clicked()
+							{
+								ui_state.kind = Some(option);
+							}
+						}
+					});
+					text_field(ui, &mut ui_state.code, false, "Code", None);
+					let button = egui::Button::new("Verify");
+					if ui
+						.add_enabled(ready && !ui_state.code.trim().is_empty(), button)
+						.clicked()
+					{
+						step = Some(Step::Verify(kind, ui_state.code.clone()));
+					}
+				}
+				_ => {
+					field_label(ui, "Username or email");
+					text_field(ui, &mut ui_state.username, false, "", None);
+					field_label(ui, "Password");
+					text_field(ui, &mut ui_state.password, true, "", None);
+					ui.label(
+						RichText::new("Used once to log in, never saved; the session is.")
+							.small()
+							.color(OVERLAY0),
+					);
+					let button = egui::Button::image_and_text(
+						Lucide::LogIn.size(14.0).color(SUBTEXT).image(),
+						"Log in",
+					);
+					let filled =
+						!ui_state.username.trim().is_empty() && !ui_state.password.is_empty();
+					if ui.add_enabled(ready && filled, button).clicked() {
+						step = Some(Step::Login(
+							ui_state.username.clone(),
+							ui_state.password.clone(),
+						));
+					}
+				}
+			}
+			if ui_state.busy {
+				ui.add(egui::Spinner::new().size(14.0).color(SUBTEXT));
+			}
+			if let Some(error) = &ui_state.error {
+				status(ui, Lucide::CircleAlert, error, RED);
+			}
+			ui.add_space(6.0);
+			toggle(
+				ui,
+				&mut s.vrchat_api,
+				"VRChat API",
+				"Look things up and act on your VRChat account",
+			);
+			let mut block = !s.vrchat_allow_unsafe;
+			toggle(
+				ui,
+				&mut block,
+				"Block unsafe actions",
+				"Refuse unfriending, blocking, deleting, spending and the like",
+			);
+			s.vrchat_allow_unsafe = !block;
+		});
+		let ctx = ui.ctx().clone();
+		match step {
+			Some(Step::Login(username, password)) => self.vrchat_task(&ctx, move |settings| {
+				Ok(
+					match jarvis::vrchat::login(settings, &username, &password)? {
+						jarvis::vrchat::Login::LoggedIn(name) => VrchatLogin::LoggedIn(name),
+						jarvis::vrchat::Login::NeedsCode(kinds) => VrchatLogin::NeedsCode(kinds),
+					},
+				)
+			}),
+			Some(Step::Verify(kind, code)) => self.vrchat_task(&ctx, move |settings| {
+				jarvis::vrchat::verify(settings, kind, &code).map(VrchatLogin::LoggedIn)
+			}),
+			Some(Step::Logout) => self.vrchat_task(&ctx, |settings| {
+				jarvis::vrchat::logout(settings).map(|()| VrchatLogin::LoggedOut)
+			}),
+			None => {}
+		}
+	}
+
 	/// The settings page's title and back button, outside its scrolling area.
 	fn settings_header(&mut self, ui: &mut egui::Ui) {
 		column(ui, |ui| {
@@ -615,6 +822,7 @@ impl App {
 							"Reads and writes the conversation poibox keeps",
 						);
 					});
+					self.vrchat_card(ui);
 					ui.add_space(12.0);
 				});
 			});
@@ -669,6 +877,17 @@ impl eframe::App for App {
 			self.streaming.clear();
 			self.chat
 				.push(reply.map_or_else(Entry::Error, Entry::Jarvis));
+		}
+		if let Ok(result) = self.vrchat.rx.try_recv() {
+			self.vrchat.busy = false;
+			match result {
+				Ok(login) => {
+					self.vrchat.login = login;
+					self.vrchat.password.clear();
+					self.vrchat.code.clear();
+				}
+				Err(error) => self.vrchat.error = Some(error),
+			}
 		}
 		if let Ok(models) = self.models_rx.try_recv() {
 			self.models = models;
@@ -1013,6 +1232,7 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 		"screenshot" => Lucide::ScanEye,
 		"resize" => Lucide::MoveVertical,
 		name if name.starts_with("osc_") => Lucide::Radio,
+		name if name.starts_with("vrchat_") => Lucide::Users,
 		_ => Lucide::Wrench,
 	};
 	let at = |x: f32| egui::Rect::from_center_size(egui::pos2(x, middle), egui::vec2(ICON, ICON));

@@ -23,7 +23,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 openxr-sys = "0.13.1"
 # The VRChat OSC connection poibox gives Jarvis, for the tester.
 poibox_osc = { git = "ssh://git@github.com/HoppouDev/poibox.git" }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["cookies", "rustls"] }
 rig-core = { version = "0.47.1", default-features = false, features = ["reqwest", "rustls"] }
 rig-memory = { version = "0.47.1", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -31,6 +31,9 @@ serde_json = "1.0.154"
 toml = "1.2.1"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tracing = "0.1.44"
+# The VRChat web API client, rustls like reqwest above; pinned with the bundled spec
+# (crates/jarvis/assets/vrchat-openapi-3.0.json, v1.23.0).
+vrchatapi = { version = "=1.23.0", default-features = false, features = ["rustls"] }
 # Windows API bindings: COM (D3D11) for the capture layer, plain functions elsewhere;
 # the versions eframe already uses.
 windows = "0.62.2"
