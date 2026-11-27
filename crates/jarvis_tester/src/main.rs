@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, RichText};
 use egui_lucide::Lucide;
-use jarvis::{BoxFuture, History, Jarvis, ModelInfo, Osc, OscValue, Progress, Settings};
+use jarvis::{Action, BoxFuture, History, Jarvis, ModelInfo, Osc, OscValue, Progress, Settings};
 use poibox_osc::{Chatbox, Value};
 // Colour roles, kept the same everywhere: TEXT for main text, SUBTEXT for
 // secondary text and every control's icons, OVERLAY0 for hints and disabled
@@ -39,8 +39,8 @@ impl Osc for PoiboxOsc {
 /// Tagged with the chat it was asked in (see `App::chat_id`).
 type Answer = (u64, Result<String, String>);
 
-/// One of Jarvis's actions, tagged with its chat like an answer.
-type Action = (u64, Progress);
+/// Jarvis's progress (actions, streamed text), tagged with its chat like an answer.
+type Reported = (u64, Progress);
 
 /// The saved conversation, tagged with the chat it was asked for.
 type Resumed = (u64, History);
@@ -75,7 +75,7 @@ enum Entry {
 	Note(String),
 	/// An action Jarvis took while answering (`jarvis::Activity`): a tool call, a
 	/// web search or a size change.
-	Tool(String),
+	Tool(Action),
 }
 
 struct App {
@@ -87,7 +87,7 @@ struct App {
 	chat: Vec<Entry>,
 	replies: (Sender<Answer>, Receiver<Answer>),
 	/// Jarvis's actions, tagged with their chat like answers.
-	actions: (Sender<Action>, Receiver<Action>),
+	actions: (Sender<Reported>, Receiver<Reported>),
 	waiting: usize,
 	/// Which chat this is: bumped when the chat is cleared, so answers to questions
 	/// from before are dropped instead of opening the new one.
@@ -107,6 +107,8 @@ struct App {
 	save_error: Option<String>,
 	/// The answer as it streams in, shown in place of "Thinking…".
 	streaming: String,
+	/// The chat entries (actions) whose details are open.
+	expanded: std::collections::HashSet<usize>,
 }
 
 impl App {
@@ -126,6 +128,7 @@ impl App {
 			saved: settings,
 			save_error: None,
 			streaming: String::new(),
+			expanded: Default::default(),
 			page: Page::Chat,
 			input: String::new(),
 			chat: Vec::new(),
@@ -207,6 +210,7 @@ impl App {
 
 	fn clear_chat(&mut self) {
 		self.chat.clear();
+		self.expanded.clear();
 		self.chat_id += 1;
 	}
 
@@ -294,6 +298,7 @@ impl App {
 										}
 										// `clear_chat`, spelled out: `self.models` is borrowed here.
 										self.chat.clear();
+										self.expanded.clear();
 										self.chat_id += 1;
 										self.settings.model.clone_from(&model.id);
 									}
@@ -430,25 +435,32 @@ impl App {
 		ui.add_space(12.0);
 	}
 
-	fn conversation(&self, ui: &mut egui::Ui) {
+	fn conversation(&mut self, ui: &mut egui::Ui) {
 		egui::ScrollArea::vertical()
 			.auto_shrink([false, false])
 			.stick_to_bottom(true)
 			.show(ui, |ui| {
 				column(ui, |ui| {
 					ui.add_space(20.0);
-					// Back-to-back OSC calls show as one box.
-					let runs = self
-						.chat
-						.chunk_by(|a, b| matches!((a, b), (Entry::Tool(_), Entry::Tool(_))));
-					for run in runs {
-						match &run[0] {
+					let mut at = 0;
+					while at < self.chat.len() {
+						match &self.chat[at] {
 							Entry::You(text) => user_bubble(ui, text),
 							Entry::Jarvis(text) => answer(ui, text),
 							Entry::Error(text) => error_box(ui, text),
 							Entry::Note(text) => note(ui, text),
-							Entry::Tool(_) => tool_calls(ui, run),
+							Entry::Tool(_) => {
+								// Back-to-back actions show as one box.
+								let end = (at..self.chat.len())
+									.find(|&i| !matches!(self.chat[i], Entry::Tool(_)))
+									.unwrap_or(self.chat.len());
+								let run = &self.chat[at..end];
+								tool_calls(ui, run, at, self.chat_id, &mut self.expanded);
+								at = end;
+								continue;
+							}
 						}
+						at += 1;
 					}
 					if self.waiting > 0 && !self.streaming.is_empty() {
 						answer(ui, &self.streaming);
@@ -786,7 +798,15 @@ fn error_box(ui: &mut egui::Ui, text: &str) {
 }
 
 /// A run of Jarvis's actions, one line each in a single box above the answer.
-fn tool_calls(ui: &mut egui::Ui, run: &[Entry]) {
+/// A line with more to show opens with its chevron. `first` is the run's place in
+/// the chat, which keys what is open.
+fn tool_calls(
+	ui: &mut egui::Ui,
+	run: &[Entry],
+	first: usize,
+	chat_id: u64,
+	expanded: &mut std::collections::HashSet<usize>,
+) {
 	egui::Frame::new()
 		.fill(MANTLE)
 		.corner_radius(10)
@@ -795,32 +815,87 @@ fn tool_calls(ui: &mut egui::Ui, run: &[Entry]) {
 			// The column's full width, whatever the lines' length.
 			ui.set_width(ui.available_width());
 			ui.spacing_mut().item_spacing.y = 4.0;
-			for entry in run {
-				if let Entry::Tool(text) = entry {
-					tool_line(ui, text);
+			for (offset, entry) in run.iter().enumerate() {
+				let Entry::Tool(action) = entry else { continue };
+				let index = first + offset;
+				let open = expanded.contains(&index);
+				let more = !action.detail.is_empty() || action.image.is_some();
+				if tool_line(ui, &action.summary, more.then_some(open)).clicked()
+					&& !expanded.remove(&index)
+				{
+					expanded.insert(index);
+				}
+				if open && more {
+					// Unique per chat and entry, as egui caches images by name.
+					tool_details(ui, action, &format!("bytes://action-{chat_id}-{index}.jpg"));
 				}
 			}
 		});
 	ui.add_space(8.0);
 }
 
+/// What an action sent and got: the image the model was sent, then the text.
+fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
+	egui::Frame::new()
+		.fill(BASE)
+		.corner_radius(6)
+		.inner_margin(8)
+		.show(ui, |ui| {
+			ui.set_width(ui.available_width());
+			if let Some(image) = &action.image {
+				ui.add(
+					egui::Image::from_bytes(image_name.to_owned(), image.clone())
+						.max_width(ui.available_width())
+						.corner_radius(4),
+				);
+			}
+			if !action.detail.is_empty() {
+				egui::ScrollArea::vertical()
+					.id_salt(image_name)
+					.max_height(240.0)
+					.show(ui, |ui| {
+						ui.add(
+							egui::Label::new(
+								RichText::new(&action.detail)
+									.monospace()
+									.small()
+									.color(SUBTEXT),
+							)
+							.wrap()
+							.selectable(true),
+						);
+					});
+			}
+		});
+}
+
 /// One action, with an icon for its kind, painted so the icon centres on the
 /// letters rather than on the text's box, which also holds room for descenders.
-fn tool_line(ui: &mut egui::Ui, text: &str) {
+/// With `open` (`Some` when there are details) the row is a button with a chevron
+/// on the right: pointing right when closed, down when open.
+fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Response {
 	const ICON: f32 = 12.0;
 	const GAP: f32 = 6.0;
 	let size = egui::TextStyle::Small.resolve(ui.style()).size;
+	let chevron = if open.is_some() { ICON + GAP } else { 0.0 };
 	let mut job = egui::text::LayoutJob::simple_singleline(
 		text.to_owned(),
 		egui::FontId::proportional(size),
 		SUBTEXT,
 	);
-	job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width() - ICON - GAP);
+	job.wrap =
+		egui::text::TextWrapping::truncate_at_width(ui.available_width() - ICON - GAP - chevron);
 	let galley = ui.painter().layout_job(job);
-	let (rect, response) = ui.allocate_exact_size(
-		egui::vec2(ICON + GAP + galley.size().x, galley.size().y),
-		egui::Sense::hover(),
-	);
+	let sense = if open.is_some() {
+		egui::Sense::click()
+	} else {
+		egui::Sense::hover()
+	};
+	let (rect, response) =
+		ui.allocate_exact_size(egui::vec2(ui.available_width(), galley.size().y), sense);
+	if open.is_some() && response.hovered() {
+		ui.painter().rect_filled(rect.expand(3.0), 4.0, SURFACE0);
+	}
 	let baseline = galley.rows.first().map_or(rect.bottom(), |row| {
 		rect.top()
 			+ row.pos.y
@@ -841,21 +916,37 @@ fn tool_line(ui: &mut egui::Ui, text: &str) {
 		name if name.starts_with("osc_") => Lucide::Radio,
 		_ => Lucide::Wrench,
 	};
-	icon.size(ICON).color(SUBTEXT).image().paint_at(
-		ui,
-		egui::Rect::from_center_size(
-			egui::pos2(rect.left() + ICON / 2.0, middle),
-			egui::vec2(ICON, ICON),
-		),
-	);
+	let at = |x: f32| egui::Rect::from_center_size(egui::pos2(x, middle), egui::vec2(ICON, ICON));
+	icon.size(ICON)
+		.color(SUBTEXT)
+		.image()
+		.paint_at(ui, at(rect.left() + ICON / 2.0));
+	if let Some(open) = open {
+		let chevron = if open {
+			Lucide::ChevronDown
+		} else {
+			Lucide::ChevronRight
+		};
+		chevron
+			.size(ICON)
+			.color(SUBTEXT)
+			.image()
+			.paint_at(ui, at(rect.right() - ICON / 2.0));
+	}
 	ui.painter().galley(
 		egui::pos2(rect.left() + ICON + GAP, rect.top()),
 		galley,
 		SUBTEXT,
 	);
-	response
-		.on_hover_text(text)
-		.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+	response.widget_info(|| match open {
+		Some(open) => egui::WidgetInfo::selected(egui::Role::Button, true, open, text),
+		None => egui::WidgetInfo::labeled(egui::Role::Label, true, text),
+	});
+	if open.is_some() {
+		response.on_hover_cursor(egui::CursorIcon::PointingHand)
+	} else {
+		response.on_hover_text(text)
+	}
 }
 
 /// A frameless menu button in the message box: an optional icon, label, chevron.

@@ -313,12 +313,104 @@ type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 /// What Jarvis reports while answering, for a host that shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
-	/// One action: a tool call (`name key=value…: outcome`), an OpenRouter web search
-	/// or a size change.
-	Action(String),
+	/// One action: a tool call, an OpenRouter web search or a size change.
+	Action(Action),
 	/// The answer so far as it streams in, as plain as the final one. Empty when
 	/// what streamed turned into tool calls instead, so a host clears it.
 	Text(String),
+}
+
+/// Something Jarvis did while answering.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "SavedAction")]
+pub struct Action {
+	/// One line: `name key=value…: outcome` for a tool call.
+	pub summary: String,
+	/// The whole of it, for a host that shows more on request: a call's arguments
+	/// and result, a web search's sources.
+	pub detail: String,
+	/// The JPEG the model was sent (screenshots); base64 when saved.
+	#[serde(with = "base64_image", skip_serializing_if = "Option::is_none")]
+	pub image: Option<Vec<u8>>,
+}
+
+impl Action {
+	fn new(summary: String, detail: String) -> Self {
+		Self {
+			summary,
+			detail,
+			image: None,
+		}
+	}
+}
+
+/// An action as saved: a summary line alone before details were kept.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedAction {
+	Line(String),
+	Full {
+		summary: String,
+		#[serde(default)]
+		detail: String,
+		#[serde(default, with = "base64_image")]
+		image: Option<Vec<u8>>,
+	},
+}
+
+impl From<SavedAction> for Action {
+	fn from(saved: SavedAction) -> Self {
+		match saved {
+			SavedAction::Line(summary) => Self::new(summary, String::new()),
+			SavedAction::Full {
+				summary,
+				detail,
+				image,
+			} => Self {
+				summary,
+				detail,
+				image,
+			},
+		}
+	}
+}
+
+/// An optional image as a base64 string, far smaller in JSON than a list of bytes.
+mod base64_image {
+	use base64::Engine as _;
+	use base64::engine::general_purpose::STANDARD;
+
+	pub fn serialize<S: serde::Serializer>(
+		image: &Option<Vec<u8>>,
+		serializer: S,
+	) -> Result<S::Ok, S::Error> {
+		match image {
+			Some(bytes) => serializer.serialize_str(&STANDARD.encode(bytes)),
+			None => serializer.serialize_none(),
+		}
+	}
+
+	pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+		deserializer: D,
+	) -> Result<Option<Vec<u8>>, D::Error> {
+		let text: Option<String> = serde::Deserialize::deserialize(deserializer)?;
+		text.map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
+			.transpose()
+	}
+}
+
+#[test]
+fn actions_save_with_their_image_and_old_lines_still_load() {
+	let action = Action {
+		summary: "screenshot: The user's left eye in VR".into(),
+		detail: "The user's left eye in VR, now:".into(),
+		image: Some(vec![0xff, 0xd8, 0xff]),
+	};
+	let text = serde_json::to_string(&action).unwrap();
+	assert!(text.contains(r#""image":"/9j/""#), "{text}");
+	assert_eq!(serde_json::from_str::<Action>(&text).unwrap(), action);
+	let old: Action = serde_json::from_str(r#""current_time: ok""#).unwrap();
+	assert_eq!(old, Action::new("current_time: ok".into(), String::new()));
 }
 
 /// Called on Jarvis's thread with each [`Progress`] while answering.
@@ -339,7 +431,7 @@ pub struct History {
 pub struct Exchange {
 	pub question: String,
 	pub answer: String,
-	pub actions: Vec<String>,
+	pub actions: Vec<Action>,
 }
 
 enum Job {
@@ -419,8 +511,8 @@ impl Jarvis {
 				// The host hears each action as it happens; memory keeps them with the answer.
 				let actions = std::cell::RefCell::new(Vec::new());
 				let record = |progress: Progress| {
-					if let Progress::Action(line) = &progress {
-						actions.borrow_mut().push(line.clone());
+					if let Progress::Action(action) = &progress {
+						actions.borrow_mut().push(action.clone());
 					}
 					activity(progress);
 				};
@@ -618,26 +710,36 @@ fn screenshot_jpeg() -> Result<(&'static str, Vec<u8>), String> {
 	Ok((caption, jpeg))
 }
 
-/// The screenshot tool's result: the image, or the reason as text.
-async fn screenshot_result() -> Vec<ToolResultContent> {
+/// The screenshot tool's result: the image, or the reason as text, with the JPEG
+/// for the host's activity.
+async fn screenshot_result() -> (Vec<ToolResultContent>, Option<Vec<u8>>) {
 	use base64::Engine as _;
 	use rig_core::completion::message::{DocumentSourceKind, Image, ImageMediaType};
 	match tokio::task::spawn_blocking(screenshot_jpeg).await {
-		Ok(Ok((caption, jpeg))) => vec![
-			ToolResultContent::text(caption),
-			ToolResultContent::Image(Image {
-				data: DocumentSourceKind::base64(
-					base64::engine::general_purpose::STANDARD.encode(jpeg),
-				),
-				media_type: Some(ImageMediaType::JPEG),
-				detail: None,
-				native: None,
-			}),
-		],
-		Ok(Err(why)) => vec![ToolResultContent::text(format!("Could not see: {why}"))],
-		Err(_) => vec![ToolResultContent::text(
-			"Could not see: the capture stopped.",
-		)],
+		Ok(Ok((caption, jpeg))) => (
+			vec![
+				ToolResultContent::text(caption),
+				ToolResultContent::Image(Image {
+					data: DocumentSourceKind::base64(
+						base64::engine::general_purpose::STANDARD.encode(&jpeg),
+					),
+					media_type: Some(ImageMediaType::JPEG),
+					detail: None,
+					native: None,
+				}),
+			],
+			Some(jpeg),
+		),
+		Ok(Err(why)) => (
+			vec![ToolResultContent::text(format!("Could not see: {why}"))],
+			None,
+		),
+		Err(_) => (
+			vec![ToolResultContent::text(
+				"Could not see: the capture stopped.",
+			)],
+			None,
+		),
 	}
 }
 
@@ -846,9 +948,12 @@ async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(Progress)) -> anyho
 		Err(why) => return Ok(why),
 	};
 	let sent = osc.send("/avatar/eyeheight", OscValue::Float(target)).await;
-	activity(Progress::Action(format!(
-		"resize /avatar/eyeheight={target:.2}: {}",
-		sent.as_ref().err().map_or("ok", String::as_str)
+	let outcome = sent.as_ref().err().map_or("ok", String::as_str);
+	activity(Progress::Action(Action::new(
+		format!("resize /avatar/eyeheight={target:.2}: {outcome}"),
+		format!(
+			"Set /avatar/eyeheight to {target:.2} m (a size command, not a model call): {outcome}"
+		),
 	)));
 	sent.map_err(anyhow::Error::msg)?;
 	let verb = if delta > 0.0 { "Inflated" } else { "Deflated" };
@@ -1268,17 +1373,18 @@ async fn ask(
 		for call in &calls {
 			let described = describe_call(&call.function.name, &call.function.arguments);
 			if call.function.name == SCREENSHOT_TOOL {
-				let content = screenshot_result().await;
+				let (content, jpeg) = screenshot_result().await;
 				let text = content.iter().find_map(|part| part.as_text()).unwrap_or("");
 				let failed = text.starts_with("Could not");
 				if failed {
 					last_failure = Some(text.to_owned());
 				}
 				// The caption names what was seen ("The user's left eye in VR, now:").
-				activity(Progress::Action(format!(
-					"{described}: {}",
-					text.trim_end_matches(", now:")
-				)));
+				activity(Progress::Action(Action {
+					summary: format!("{described}: {}", text.trim_end_matches(", now:")),
+					detail: call_detail(&call.function.arguments, text),
+					image: jpeg,
+				}));
 				results.push(call.result(content));
 				continue;
 			}
@@ -1292,9 +1398,9 @@ async fn ask(
 			if failed {
 				last_failure = Some(text.clone());
 			}
-			activity(Progress::Action(format!(
-				"{described}: {}",
-				if failed { text.as_str() } else { "ok" }
+			activity(Progress::Action(Action::new(
+				format!("{described}: {}", if failed { text.as_str() } else { "ok" }),
+				call_detail(&call.function.arguments, &text),
 			)));
 			results.push(call.result(vec![ToolResultContent::text(text)]));
 		}
@@ -1316,21 +1422,38 @@ fn describe_call(name: &str, arguments: &serde_json::Map<String, serde_json::Val
 	line
 }
 
+/// A tool call's arguments and result, for [`Action::detail`].
+fn call_detail(arguments: &serde_json::Map<String, serde_json::Value>, result: &str) -> String {
+	let arguments = serde_json::to_string_pretty(arguments).unwrap_or_default();
+	format!("Arguments:\n{arguments}\n\nResult:\n{result}")
+}
+
 /// OpenRouter's web searches in one response, for the activity: the sites its
-/// citations name, or `None` when it didn't search. The query isn't reported.
-fn web_searches(raw: &serde_json::Value) -> Option<String> {
+/// citations name (the summary) and their addresses and titles (the detail), or
+/// `None` when it didn't search. The query isn't reported.
+fn web_searches(raw: &serde_json::Value) -> Option<Action> {
 	let count = raw["usage"]["server_tool_use"]["web_search_requests"]
 		.as_u64()
 		.unwrap_or(0);
 	let mut sites: Vec<&str> = Vec::new();
+	let mut sources = Vec::new();
 	for citation in raw["choices"][0]["message"]["annotations"]
 		.as_array()
 		.into_iter()
 		.flatten()
 	{
-		let host = citation["url_citation"]["url"]
-			.as_str()
-			.and_then(|url| url.split("://").nth(1))
+		let Some(url) = citation["url_citation"]["url"].as_str() else {
+			continue;
+		};
+		let title = citation["url_citation"]["title"].as_str().unwrap_or("");
+		sources.push(if title.is_empty() {
+			url.to_owned()
+		} else {
+			format!("{title}\n{url}")
+		});
+		let host = url
+			.split("://")
+			.nth(1)
 			.and_then(|rest| rest.split('/').next())
 			.filter(|host| !host.is_empty());
 		if let Some(host) = host.filter(|host| !sites.contains(host)) {
@@ -1350,7 +1473,11 @@ fn web_searches(raw: &serde_json::Value) -> Option<String> {
 	} else {
 		sites.join(", ")
 	};
-	Some(format!("web_search{times}: {found}"))
+	let detail = match sources.is_empty() {
+		true => format!("{} searches, no sources cited.", count.max(1)),
+		false => format!("Sources cited:\n\n{}", sources.join("\n\n")),
+	};
+	Some(Action::new(format!("web_search{times}: {found}"), detail))
 }
 
 #[test]
@@ -1373,8 +1500,16 @@ fn describes_tool_calls_and_web_searches_for_the_activity() {
 		]}}]
 	});
 	assert_eq!(
-		web_searches(&raw).as_deref(),
+		web_searches(&raw)
+			.map(|searches| searches.summary)
+			.as_deref(),
 		Some("web_search x2: a.com, b.org")
+	);
+	assert!(
+		web_searches(&raw)
+			.unwrap()
+			.detail
+			.contains("https://a.com/y")
 	);
 	assert_eq!(
 		web_searches(&serde_json::json!({"choices": [{"message": {}}]})),
@@ -1899,7 +2034,7 @@ fn streams_the_answer_and_clears_a_preface_to_tool_calls() {
 	);
 	let time = progress
 		.iter()
-		.position(|p| matches!(p, Progress::Action(a) if a.starts_with("current_time")));
+		.position(|p| matches!(p, Progress::Action(a) if a.summary.starts_with("current_time")));
 	assert!(
 		time.is_some_and(|at| progress[at - 1] == text("")),
 		"{progress:?}"

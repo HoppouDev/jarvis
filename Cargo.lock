@@ -1204,6 +1204,7 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
+ "image",
  "itertools",
  "log",
  "mime_guess2",
@@ -2306,6 +2307,7 @@ dependencies = [
  "eframe",
  "egui-lucide",
  "egui_extras",
+ "image",
  "jarvis",
  "poibox_osc",
 ]

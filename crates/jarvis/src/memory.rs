@@ -12,7 +12,7 @@ use rig_core::conversation::Conversation;
 use rig_core::providers::registry::{Format, ProviderId};
 use rig_memory::{DirStore, SummaryState};
 
-use crate::{Exchange, History, Settings};
+use crate::{Action, Exchange, History, Settings};
 
 const LOG: &str = "jarvis";
 /// Beside the saved conversation: each answer's actions, which the model never sees.
@@ -144,7 +144,7 @@ impl Memory {
 		Ok(())
 	}
 
-	pub fn push(&mut self, question: &str, answer: &str, actions: Vec<String>) {
+	pub fn push(&mut self, question: &str, answer: &str, actions: Vec<Action>) {
 		self.conversation.push(Message::user(question));
 		self.conversation.push(Message::assistant(answer));
 		if !actions.is_empty() {
@@ -250,7 +250,11 @@ fn remembers_between_runs_and_summarizes_old_exchanges() {
 		memory.push(
 			&format!("question {i} {long}"),
 			&format!("answer {i}"),
-			vec![format!("current_time: ok {i}")],
+			vec![Action {
+				summary: format!("current_time: ok {i}"),
+				detail: "Result:\nnoon".into(),
+				image: Some(vec![i as u8]),
+			}],
 		);
 		memory.save().unwrap();
 	}
@@ -277,7 +281,11 @@ fn remembers_between_runs_and_summarizes_old_exchanges() {
 	assert_eq!(history.exchanges.len(), KEEP_MESSAGES / 2);
 	assert!(history.exchanges[0].question.starts_with("question 6"));
 	assert_eq!(history.exchanges[0].answer, "answer 6");
-	assert_eq!(history.exchanges[0].actions, ["current_time: ok 6"]);
+	assert_eq!(
+		history.exchanges[0].actions[0].summary,
+		"current_time: ok 6"
+	);
+	assert_eq!(history.exchanges[0].actions[0].image, Some(vec![6]));
 	// Actions come back from disk too, and summarized exchanges' are dropped.
 	let mut again = Memory::new(Some(dir.clone()));
 	again.load().unwrap();

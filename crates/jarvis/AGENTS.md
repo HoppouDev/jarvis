@@ -140,20 +140,24 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 - `ask_with_activity` (`ask` passes a no-op) sends `Progress` on the worker
   thread: `Progress::Text` with the answer so far after each streamed piece
   (through `plain`), and an empty one when a round's text turns into tool
-  calls, so hosts clear it; and `Progress::Action` for each action, one line
-  each: tool calls as `name key=value…: ok` or the failure text
-  (`describe_call`), screenshots with their caption, size commands as
-  `resize /avatar/eyeheight=…`, and OpenRouter web searches from the raw
-  response (`web_searches`: `usage.server_tool_use.web_search_requests` and the
-  hosts of `annotations[].url_citation`; the query isn't reported).
+  calls, so hosts clear it; and `Progress::Action` with an `Action` for each
+  action. Its `summary` is one line: tool calls as `name key=value…: ok` or
+  the failure text (`describe_call`), screenshots with their caption, size
+  commands as `resize /avatar/eyeheight=…`, and OpenRouter web searches from
+  the raw response (`web_searches`: `usage.server_tool_use.web_search_requests`
+  and the hosts of `annotations[].url_citation`; the query isn't reported).
+  Its `detail` is the call's pretty arguments and whole result (`call_detail`)
+  or the searches' titles and URLs; `image` is the JPEG a screenshot sent.
 - `Jarvis::history(saved, reply)` sends a `History` for hosts to show after a
   restart (`Memory::history`): leading summaries only as `summarized`, then the
   `Exchange`s (question, answer, actions). With `saved` it loads memory as a
   question would. Actions never reach the model: the worker collects each
-  answer's `Activity` lines and `Memory` keeps them in `actions.json` beside
+  answer's `Action`s and `Memory` keeps them in `actions.json` beside
   the saved conversation, matched by question and answer text and pruned on
-  save to exchanges still in it (so compaction drops them too). An unreadable
-  file only loses the actions.
+  save to exchanges still in it (so compaction drops them too). Images are
+  base64 strings there (`base64_image`); entries saved as plain summary lines
+  before details were kept still load (`SavedAction`). An unreadable file only
+  loses the actions.
 - `Jarvis::clear` forgets this run's conversation but keeps the saved one
   (`Memory::clear`). Before each question `supported_reasoning` drops an effort
   the model's listing doesn't accept (not in `efforts`, or `off` when
