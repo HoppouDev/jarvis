@@ -24,6 +24,9 @@ toml.workspace = true
 tracing.workspace = true
 vrchatapi.workspace = true
 
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+openvr_sys.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb.workspace = true
 

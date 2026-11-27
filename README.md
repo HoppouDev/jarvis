@@ -30,8 +30,9 @@ In desktop mode Jarvis reads VRChat's window: over X11 on Linux (XWayland on
 Wayland), with `PrintWindow` on Windows. In VR, `jarvis_vr_capture` copies the
 left eye; it is an implicit OpenXR API layer, so it sees VRChat when it runs
 through OpenXR: on Linux through SteamVR and xrizer or its native OpenXR mode,
-on Windows in OpenXR mode (D3D11). VRChat on Windows through SteamVR's OpenVR
-never loads it, so Jarvis sees VRChat's desktop mirror. The host installs it with
+on Windows in OpenXR mode (D3D11). VRChat on SteamVR's OpenVR never loads it;
+then Jarvis asks SteamVR for a screenshot, through the host's SteamVR
+connection, and falls back to VRChat's desktop window. The host installs it with
 `jarvis::vr_capture::install(library)`; VR apps load it at their next start.
 Setting `DISABLE_JARVIS_VR_CAPTURE=1` for an app keeps it out.
 

@@ -14,6 +14,8 @@ mod desktop;
 mod desktop;
 mod fetch;
 mod memory;
+#[cfg(any(target_os = "linux", windows))]
+mod steamvr;
 pub mod vrchat;
 pub mod vrcx;
 use futures_util::StreamExt as _;
@@ -732,7 +734,8 @@ fn screenshot_tool() -> ToolDefinition {
 const VIEW_SIZE: u32 = 1024;
 
 /// What the user sees, with a caption for the model: the left eye while a VR app
-/// draws through the capture layer, else VRChat's desktop window. Blocks.
+/// draws through the capture layer, else SteamVR's view when it shows VRChat (on
+/// the host's SteamVR connection), else VRChat's desktop window. Blocks.
 fn screenshot() -> Result<(&'static str, image::RgbaImage), String> {
 	if jarvis_vr_capture::vr_active() {
 		let frame = jarvis_vr_capture::request(Duration::from_secs(3))?;
@@ -740,6 +743,13 @@ fn screenshot() -> Result<(&'static str, image::RgbaImage), String> {
 		let image = image::RgbaImage::from_raw(width, height, frame.into_rgba()?)
 			.ok_or("The eye image is damaged.")?;
 		return Ok(("The user's left eye in VR, now:", image));
+	}
+	// VRChat on SteamVR's OpenVR never loads the OpenXR layer; SteamVR's own
+	// screenshot shows the view, through the host's SteamVR connection.
+	#[cfg(any(target_os = "linux", windows))]
+	match steamvr::screenshot() {
+		Ok(image) => return Ok(("The user's view in VR through SteamVR, now:", image)),
+		Err(why) => tracing::debug!("No SteamVR screenshot: {why}"),
 	}
 	#[cfg(any(target_os = "linux", windows))]
 	return Ok(("VRChat's window on the desktop, now:", desktop::capture()?));

@@ -19,7 +19,11 @@ egui = "0.37.0"
 egui-lucide = "0.2.0"
 egui_extras = { version = "0.37.0", features = ["svg"] }
 futures-util = { version = "0.3.34", default-features = false }
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+# SteamVR (OpenVR) screenshots. The version poibox's `openvr` 0.9 uses: one copy of
+# OpenVR per process, so jarvis shares poibox's connection to SteamVR.
+openvr = "0.9.0"
+openvr_sys = "=2.1.4"
 # Matches poibox's openxr 0.21 (only one openxr-sys may link the loader per build).
 openxr-sys = "0.13.1"
 # The VRChat OSC connection poibox gives Jarvis, for the tester.

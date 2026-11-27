@@ -161,6 +161,17 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   base64 strings there (`base64_image`); entries saved as plain summary lines
   before details were kept still load (`SavedAction`). An unreadable file only
   loses the actions.
+- `steamvr.rs`: between the OpenXR layer and the desktop window, the
+  screenshot asks SteamVR's compositor for a stereo screenshot
+  (`IVRScreenshots::TakeStereoScreenshot` into a temp folder, then its
+  preview PNG, read once it decodes, 3 s at most), but only while SteamVR's
+  scene process is VRChat (`steam.app.438100`), so desktop mode doesn't show
+  SteamVR Home. OpenVR has one connection per process and `VR_ShutdownInternal`
+  ends it for everyone, so jarvis never connects or disconnects: it uses the
+  host's connection through `VR_GetGenericInterface` (poibox connects in the
+  background while SteamVR runs; the tester does too). Without one it falls
+  through. `openvr_sys` is pinned to poibox's 2.1.4 so both share one OpenVR.
+  Not tested against a live SteamVR.
 - `vrchat.rs` (`Settings::vrchat_api`): VRChat's web API as three tools,
   offered once a session exists. `vrchat_api_search` scores the operations of
   the bundled spec (`assets/vrchat-openapi-3.0.json`, v1.23.0, MIT, license

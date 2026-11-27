@@ -27,12 +27,15 @@ impl Osc for PoiboxOsc {
 	}
 }
 
-/// The window: the panel and nothing else.
-struct Tester(JarvisPanel);
+/// The window: the panel, and SteamVR's connection kept open while it runs.
+struct Tester {
+	panel: JarvisPanel,
+	_steamvr: Option<openvr::Context>,
+}
 
 impl eframe::App for Tester {
 	fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-		self.0.ui(ui);
+		self.panel.ui(ui);
 	}
 }
 
@@ -50,7 +53,14 @@ fn main() -> eframe::Result {
 			egui_extras::install_image_loaders(&cc.egui_ctx);
 			jarvis_panel::theme::apply(&cc.egui_ctx);
 			let osc: Arc<dyn Osc> = Arc::new(PoiboxOsc(Chatbox::new()));
-			Ok(Box::new(Tester(JarvisPanel::new(&cc.egui_ctx, Some(osc)))))
+			// As poibox does: a background SteamVR connection when SteamVR runs (it
+			// never starts SteamVR), which Jarvis's screenshots use.
+			// SAFETY: one connection, kept for the window's lifetime.
+			let steamvr = unsafe { openvr::init(openvr::ApplicationType::Background) }.ok();
+			Ok(Box::new(Tester {
+				panel: JarvisPanel::new(&cc.egui_ctx, Some(osc)),
+				_steamvr: steamvr,
+			}))
 		}),
 	)
 }

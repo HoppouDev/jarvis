@@ -13,4 +13,6 @@ egui_extras = { workspace = true, features = ["image"] }
 image.workspace = true
 jarvis.workspace = true
 jarvis_panel.workspace = true
+# A SteamVR connection, as poibox keeps one, for screenshots through SteamVR.
+openvr.workspace = true
 poibox_osc.workspace = true

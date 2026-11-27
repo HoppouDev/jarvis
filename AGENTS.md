@@ -39,6 +39,8 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
   keys. Update there with `cargo update -p jarvis`.
 - The host supplies the VRChat connection as `Arc<dyn Osc>` and builds
   `-p jarvis_vr_capture` to ship the layer library beside its executable.
+- `openvr_sys` stays on 2.1.4, poibox's (through `openvr` 0.9): jarvis uses the
+  host's SteamVR connection, which needs one OpenVR library per process.
 - `openxr-sys` stays on 0.13, the version poibox's `openxr` 0.21 uses: only
   one crate may link `openxr_loader` per build.
 
