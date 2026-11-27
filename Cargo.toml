@@ -15,6 +15,7 @@ base64 = "0.22.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
 eframe = "0.37.0"
+egui = "0.37.0"
 egui-lucide = "0.2.0"
 egui_extras = { version = "0.37.0", features = ["svg"] }
 futures-util = { version = "0.3.34", default-features = false }
@@ -45,6 +46,7 @@ windows-sys = "0.61.2"
 x11rb = { version = "0.13.2", default-features = false }
 
 jarvis = { path = "crates/jarvis" }
+jarvis_panel = { path = "crates/jarvis_panel" }
 jarvis_vr_capture = { path = "crates/jarvis_vr_capture" }
 
 # Keep useful backtraces without generating type and local-variable debug info.

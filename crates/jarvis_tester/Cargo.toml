@@ -7,11 +7,10 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
-anyhow.workspace = true
 eframe.workspace = true
-egui-lucide.workspace = true
 # Its image loader shows the JPEG a screenshot sent; `image` brings the JPEG decoder.
 egui_extras = { workspace = true, features = ["image"] }
 image.workspace = true
 jarvis.workspace = true
+jarvis_panel.workspace = true
 poibox_osc.workspace = true

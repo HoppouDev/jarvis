@@ -2423,15 +2423,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "jarvis_tester"
+name = "jarvis_panel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "eframe",
+ "egui",
  "egui-lucide",
+ "jarvis",
+]
+
+[[package]]
+name = "jarvis_tester"
+version = "0.1.0"
+dependencies = [
+ "eframe",
  "egui_extras",
  "image",
  "jarvis",
+ "jarvis_panel",
  "poibox_osc",
 ]
 

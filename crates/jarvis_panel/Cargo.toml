@@ -1,0 +1,14 @@
+[package]
+name = "jarvis_panel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+# Jarvis as an embeddable egui widget, for poibox and jarvis_tester.
+[dependencies]
+anyhow.workspace = true
+egui.workspace = true
+egui-lucide.workspace = true
+jarvis.workspace = true

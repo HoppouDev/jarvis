@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Stroke};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke};
 
 pub const MAUVE: Color32 = Color32::from_rgb(0xcb, 0xa6, 0xf7);
 pub const RED: Color32 = Color32::from_rgb(0xf3, 0x8b, 0xa8);
