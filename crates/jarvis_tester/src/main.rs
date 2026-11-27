@@ -671,6 +671,25 @@ impl App {
 				"VRChat API",
 				"Look things up and act on your VRChat account",
 			);
+			// Answers from VRCX's local record cost VRChat no requests.
+			let found = jarvis::vrcx::database();
+			toggle(
+				ui,
+				&mut s.vrcx,
+				"Use VRCX",
+				match &found {
+					Some(_) => "Look friends, bios and history up in VRCX's database first",
+					None => "VRCX's database wasn't found",
+				},
+			);
+			if let Some(path) = found {
+				ui.label(
+					RichText::new(path.display().to_string())
+						.small()
+						.monospace()
+						.color(OVERLAY0),
+				);
+			}
 			let mut block = !s.vrchat_allow_unsafe;
 			toggle(
 				ui,
@@ -1233,6 +1252,7 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 		"resize" => Lucide::MoveVertical,
 		name if name.starts_with("osc_") => Lucide::Radio,
 		name if name.starts_with("vrchat_") => Lucide::Users,
+		"vrcx_query" => Lucide::Database,
 		_ => Lucide::Wrench,
 	};
 	let at = |x: f32| egui::Rect::from_center_size(egui::pos2(x, middle), egui::vec2(ICON, ICON));

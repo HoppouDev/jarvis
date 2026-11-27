@@ -15,6 +15,7 @@ mod desktop;
 mod fetch;
 mod memory;
 pub mod vrchat;
+pub mod vrcx;
 use futures_util::StreamExt as _;
 use rig_core::completion::message::{AssistantContent, ToolCall, ToolName, ToolResultContent};
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
@@ -96,6 +97,9 @@ pub struct Settings {
 	pub vrchat_allow_unsafe: bool,
 	/// The contact VRChat asks every app to put in its User-Agent (an email).
 	pub vrchat_contact: String,
+	/// Offer a read-only query of VRCX's local database (friends, bios, locations,
+	/// history), which answers much without VRChat API requests.
+	pub vrcx: bool,
 	/// Never written to the config file: [`load_key`] and [`save_key`] keep it apart.
 	#[serde(skip)]
 	pub key: String,
@@ -1075,6 +1079,13 @@ async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Settings) -
 		(name @ (vrchat::SEARCH_TOOL | vrchat::DESCRIBE_TOOL | vrchat::CALL_TOOL), _) => {
 			vrchat::run(name, arguments, settings).await
 		}
+		(vrcx::QUERY_TOOL, _) => {
+			let sql = text("sql").unwrap_or_default().to_owned();
+			// SQLite blocks; it runs off the async thread.
+			tokio::task::spawn_blocking(move || vrcx::run(&sql))
+				.await
+				.unwrap_or_else(|_| "The query stopped.".to_owned())
+		}
 		(FETCH_TOOL, _) => match text("url") {
 			Some(url) => {
 				tracing::info!(url = %url, "Jarvis is reading a page");
@@ -1290,6 +1301,9 @@ async fn ask(
 		}
 		if settings.vrchat_api && vrchat::has_session() {
 			request = request.tools(vrchat::tools());
+		}
+		if settings.vrcx && vrcx::database().is_some() {
+			request = request.tool(vrcx::tool());
 		}
 		let mut extra = serde_json::Map::new();
 		if settings.searches_web() {
@@ -1996,6 +2010,7 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 			vrchat_api: false,
 			vrchat_allow_unsafe: false,
 			vrchat_contact: String::new(),
+			vrcx: false,
 			reasoning: "low".into(),
 			key: "test-key".into(),
 		};

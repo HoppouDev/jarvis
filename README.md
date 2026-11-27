@@ -13,6 +13,8 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
 - VRChat's web API, once logged in: Jarvis looks operations up in the bundled
   spec and calls them as you, with unsafe ones (unfriending, blocking,
   deleting, spending) blocked unless allowed.
+- VRCX's local database, if you use VRCX: friends, bios, where friends were
+  and whom you met, answered without VRChat requests.
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m without
   calling the model.
 - Memory with rig-memory: conversations are kept between runs and summarized

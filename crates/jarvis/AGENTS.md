@@ -183,6 +183,19 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   verify calls are the crate's. The User-Agent is `poibox-jarvis/<version>
   <vrchat_contact>`; with no contact everything refuses. Tests use a fake
   server (`fake_vrchat`) and a temp session file.
+- `vrcx.rs` (`Settings::vrcx`, off): `vrcx_query` runs one SQLite SELECT on
+  VRCX's database (`<config dir>/VRCX/VRCX.sqlite3`, Linux and Windows),
+  offered when it exists, so friend and history questions cost VRChat no
+  requests. It opens read-only with a 2 s busy wait (VRCX writes while it
+  runs; the file is in rollback-journal mode) and creates `VIEWS` as temp
+  views over the account whose `usr…_` tables were updated last (VRCX keeps a
+  set per account; `memos` reads `main.memos`, as the view shares its name).
+  Views a VRCX version can't build are left out. Then an authorizer allows
+  only SELECT, reads and functions (not `load_extension`), never the
+  `cookies` (VRCX's VRChat login) or `configs` tables; a progress handler
+  stops queries after 5 s; results are `|` lines, 50 rows and 8000
+  characters at most, with "showing K of N". The tool's description lists
+  the views and columns. Tests use a fixture database shaped like VRCX's.
 - `Jarvis::clear` forgets this run's conversation but keeps the saved one
   (`Memory::clear`). Before each question `supported_reasoning` drops an effort
   the model's listing doesn't accept (not in `efforts`, or `off` when
