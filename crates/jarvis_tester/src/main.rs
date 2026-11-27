@@ -893,9 +893,6 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 	};
 	let (rect, response) =
 		ui.allocate_exact_size(egui::vec2(ui.available_width(), galley.size().y), sense);
-	if open.is_some() && response.hovered() {
-		ui.painter().rect_filled(rect.expand(3.0), 4.0, SURFACE0);
-	}
 	let baseline = galley.rows.first().map_or(rect.bottom(), |row| {
 		rect.top()
 			+ row.pos.y
