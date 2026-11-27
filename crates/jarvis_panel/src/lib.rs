@@ -8,8 +8,9 @@
 //! decoder): the icons are SVGs and screenshots JPEGs. [`theme::apply`] gives the
 //! poibox look the panel's colours are chosen for.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText};
@@ -78,6 +79,8 @@ fn code_source(kind: CodeKind) -> &'static str {
 
 /// Jarvis's progress (actions, streamed text), tagged with its chat like an answer.
 type Reported = (u64, Progress);
+/// A spoken question, tagged with its chat.
+type Spoken = (u64, String);
 
 /// The saved conversation, tagged with the chat it was asked for.
 type Resumed = (u64, History);
@@ -123,6 +126,55 @@ fn tool_entry(mut action: Action) -> Entry {
 	Entry::Tool(action, image)
 }
 
+/// Asks spoken questions through a panel's Jarvis, from any thread. They show in
+/// its chat like typed ones, and are answered whether or not the panel is drawn
+/// (the host's window may be minimized while its user is in VR).
+#[derive(Clone)]
+pub struct Asker {
+	jarvis: Jarvis,
+	settings: Arc<Mutex<Settings>>,
+	chat: Arc<AtomicU64>,
+	spoken: Sender<Spoken>,
+	replies: Sender<Answer>,
+	actions: Sender<Reported>,
+	ctx: egui::Context,
+}
+
+impl Asker {
+	/// Asks `question` (the host strips the wake word) with the panel's current
+	/// settings. `on_answer` also gets the answer, on Jarvis's thread, for the host
+	/// to speak or show.
+	pub fn ask(&self, question: &str, on_answer: Box<dyn FnOnce(Result<String, String>) + Send>) {
+		let chat = self.chat.load(Ordering::Relaxed);
+		let _ = self.spoken.send((chat, question.to_owned()));
+		let (actions, replies) = (self.actions.clone(), self.replies.clone());
+		let (repaint, ctx) = (self.ctx.clone(), self.ctx.clone());
+		self.jarvis.ask_with_activity(
+			self.settings(),
+			question,
+			Box::new(move |progress| {
+				let _ = actions.send((chat, progress));
+				repaint.request_repaint();
+			}),
+			Box::new(move |answer| {
+				let answer = answer.map_err(|error| format!("{error:#}"));
+				let _ = replies.send((chat, answer.clone()));
+				ctx.request_repaint();
+				on_answer(answer);
+			}),
+		);
+		self.ctx.request_repaint();
+	}
+
+	/// The panel's settings as last drawn, such as whether screenshots are on.
+	pub fn settings(&self) -> Settings {
+		self.settings
+			.lock()
+			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.clone()
+	}
+}
+
 /// The Jarvis widget: one conversation, its settings and Jarvis itself.
 pub struct JarvisPanel {
 	jarvis: Jarvis,
@@ -138,6 +190,11 @@ pub struct JarvisPanel {
 	/// Which chat this is: bumped when the chat is cleared, so answers to questions
 	/// from before are dropped instead of opening the new one.
 	chat_id: u64,
+	/// `chat_id` and the settings, for [`Asker`]s on other threads.
+	shared_chat: Arc<AtomicU64>,
+	shared_settings: Arc<Mutex<Settings>>,
+	/// Spoken questions an [`Asker`] sent, tagged with their chat.
+	spoken: (Sender<Spoken>, Receiver<Spoken>),
 	models: Models,
 	models_rx: Receiver<Models>,
 	/// The saved conversation, asked for on start and when memory is turned on.
@@ -186,6 +243,9 @@ impl JarvisPanel {
 		});
 		let mut app = Self {
 			jarvis: Jarvis::new(osc),
+			shared_chat: Arc::default(),
+			shared_settings: Arc::new(Mutex::new(settings.clone())),
+			spoken: channel(),
 			settings: settings.clone(),
 			saved: settings,
 			save_error: None,
@@ -224,6 +284,19 @@ impl JarvisPanel {
 			});
 		}
 		app
+	}
+
+	/// A handle for asking spoken questions through this panel's Jarvis.
+	pub fn asker(&self, ctx: &egui::Context) -> Asker {
+		Asker {
+			jarvis: self.jarvis.clone(),
+			settings: self.shared_settings.clone(),
+			chat: self.shared_chat.clone(),
+			spoken: self.spoken.0.clone(),
+			replies: self.replies.0.clone(),
+			actions: self.actions.0.clone(),
+			ctx: ctx.clone(),
+		}
 	}
 
 	/// Shows the conversation Jarvis kept from earlier runs, when memory is on.
@@ -325,6 +398,7 @@ impl JarvisPanel {
 		self.chat.clear();
 		self.expanded.clear();
 		self.chat_id += 1;
+		self.shared_chat.store(self.chat_id, Ordering::Relaxed);
 	}
 
 	fn new_chat(&mut self) {
@@ -413,6 +487,7 @@ impl JarvisPanel {
 										self.chat.clear();
 										self.expanded.clear();
 										self.chat_id += 1;
+										self.shared_chat.store(self.chat_id, Ordering::Relaxed);
 										self.settings.model.clone_from(&model.id);
 									}
 									ui.close();
@@ -939,6 +1014,23 @@ impl JarvisPanel {
 				self.chat
 					.extend(exchange.actions.into_iter().map(tool_entry));
 				self.chat.push(Entry::Jarvis(exchange.answer));
+			}
+		}
+		{
+			let mut shared = self
+				.shared_settings
+				.lock()
+				.unwrap_or_else(|poisoned| poisoned.into_inner());
+			if *shared != self.settings {
+				shared.clone_from(&self.settings);
+			}
+		}
+		// Before their actions and answers, which are sent after them.
+		for (chat, question) in self.spoken.1.try_iter() {
+			self.waiting += 1;
+			if chat == self.chat_id {
+				self.streaming.clear();
+				self.chat.push(Entry::You(question));
 			}
 		}
 		// Before the answers: the last streamed text arrives before its answer.

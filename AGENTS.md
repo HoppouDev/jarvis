@@ -17,6 +17,12 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
   saves its settings with `Settings::save` (`~/.config/poibox/jarvis.toml`).
   Memory starts on, so the conversation and its actions resume
   (`Jarvis::history`); that is poibox's saved conversation, shared with it.
+  `panel.asker(ctx)` gives the host an `Asker` for spoken questions: from any
+  thread it asks the panel's Jarvis with the panel's current settings (shared
+  each frame) and shows the question, actions and answer in the chat through
+  the panel's channels, tagged with the chat at asking time. The answer also
+  goes to the host's callback. It never waits for the panel to be drawn, as
+  the host window may be minimized while its user is in VR.
   The host installs egui_extras's image loaders (SVG icons, JPEG
   screenshots). `theme::apply` and the IBM Plex fonts (`assets/fonts`, SIL
   OFL) are copies of poibox's `theme.rs` (plus `weak_text_color`); keep them

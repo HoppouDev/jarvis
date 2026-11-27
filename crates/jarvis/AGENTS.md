@@ -3,8 +3,10 @@
 Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 (Chat Completions wire, `reqwest` + `rustls`).
 
-- `question(text)` returns the question when a finished sentence starts with
-  "Jarvis" (case-insensitive, leading punctuation ignored, not "Jarvisfoo").
+- `question(text)` returns the question, without the wake word, when a
+  finished sentence starts with "Jarvis" or "Hey Jarvis" (ASCII
+  case-insensitive, punctuation around the words ignored, not "Jarvisfoo" or
+  "Hey there Jarvis"). `Jarvis` is `Clone`: clones share one worker.
 - `Jarvis::new()` runs one worker thread with a current-thread tokio runtime.
   `ask(settings, question, reply)` snapshots `Settings` (base URL, model,
   nitro, memory, key) per question; `reply` runs on the worker with the answer

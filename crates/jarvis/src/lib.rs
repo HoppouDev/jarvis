@@ -329,19 +329,25 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 		.build()
 }
 
-/// The question in a finished sentence that starts with the wake word, if any.
+/// The question in a finished sentence that starts with the wake word ("Jarvis"
+/// or "Hey Jarvis"), without it, if any.
 pub fn question(text: &str) -> Option<&str> {
 	let text = text.trim_start_matches(|c: char| !c.is_alphanumeric());
-	let rest = text
-		.get(..6)
-		.filter(|word| word.eq_ignore_ascii_case("jarvis"))?;
-	let rest = &text[rest.len()..];
-	// "Jarvisfoo" is not the wake word.
+	let text = after_word(text, "hey").unwrap_or(text);
+	after_word(text, "jarvis").filter(|rest| !rest.is_empty())
+}
+
+/// `text` after its first word when that is `word` (ASCII case-insensitive, not
+/// the start of a longer word such as "Jarvisfoo"), and the punctuation after it.
+fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+	let head = text
+		.get(..word.len())
+		.filter(|head| head.eq_ignore_ascii_case(word))?;
+	let rest = &text[head.len()..];
 	if rest.chars().next().is_some_and(char::is_alphanumeric) {
 		return None;
 	}
-	let rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
-	(!rest.is_empty()).then_some(rest)
+	Some(rest.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
 /// Corrects a complete Jarvis size command, preserving its prefix and punctuation.
@@ -503,6 +509,8 @@ enum Job {
 }
 
 /// Answers questions one at a time on its own thread, remembering the conversation.
+/// Cloning gives another handle on the same worker, conversation and memory.
+#[derive(Clone)]
 pub struct Jarvis {
 	tx: mpsc::Sender<Job>,
 }
@@ -1854,13 +1862,19 @@ fn recognizes_a_sentence_starting_with_jarvis() {
 		question("  \"JARVIS... are you there"),
 		Some("are you there")
 	);
+	assert_eq!(question("Hey Jarvis, hello"), Some("hello"));
+	assert_eq!(question("hey, jarvis: what's up?"), Some("what's up?"));
 	for text in [
 		"Jarvis.",
 		"Jarvis",
-		"Hey Jarvis, hello",
+		"Hey Jarvis.",
+		"Hey there Jarvis, hello",
+		"Heyjarvis hello",
+		"Hey",
 		"Jarvisfoo bar",
 		"",
 		"Jar",
+		"héllo jarvis",
 	] {
 		assert_eq!(question(text), None, "{text}");
 	}
