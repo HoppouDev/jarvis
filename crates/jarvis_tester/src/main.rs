@@ -886,7 +886,7 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 			if action.image.is_some() {
 				ui.add_space(f32::from(ACTIONS_MARGIN));
 			}
-			egui::ScrollArea::vertical()
+			let output = egui::ScrollArea::vertical()
 				.id_salt(image_name)
 				.max_height(240.0)
 				// The panel's full width, so the scrollbar sits at its edge.
@@ -908,6 +908,13 @@ fn tool_details(ui: &mut egui::Ui, action: &Action, image_name: &str) {
 						);
 					}
 				});
+			// egui hands the wheel to the conversation once this reaches an end;
+			// over details that scroll, it stays theirs. Short ones pass it on.
+			if output.content_size.y > output.inner_rect.height()
+				&& ui.rect_contains_pointer(output.inner_rect)
+			{
+				ui.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
+			}
 		});
 }
 
