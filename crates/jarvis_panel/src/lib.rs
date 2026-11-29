@@ -114,7 +114,7 @@ enum Entry {
 	/// Something the tester says, such as that older messages were summarized.
 	Note(String),
 	/// An action Jarvis took while answering (`jarvis::Activity`): a tool call, a
-	/// web search or a size change.
+	/// web search.
 	/// Its screenshot moves to a shared buffer, which egui is handed every frame
 	/// without a copy.
 	Tool(Action, Option<Arc<[u8]>>),
@@ -244,7 +244,7 @@ pub struct JarvisPanel {
 
 impl JarvisPanel {
 	/// Loads the saved settings and conversation. `osc` is the host's VRChat OSC
-	/// connection, for the avatar tools and size commands.
+	/// connection, for the avatar tools.
 	pub fn new(ctx: &egui::Context, osc: Option<Arc<dyn Osc>>) -> Self {
 		// The saved settings; on first run the library's defaults, with GLM Flash and
 		// memory on, so a conversation resumes in the next run.
@@ -1430,7 +1430,8 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 		"fetch_page" => Lucide::FileText,
 		"current_time" => Lucide::Clock,
 		"screenshot" => Lucide::ScanEye,
-		"resize" => Lucide::MoveVertical,
+		// "resize" lines are saved size commands from before the skill.
+		"get_height" | "set_height" | "resize" => Lucide::MoveVertical,
 		name if name.starts_with("osc_") => Lucide::Radio,
 		name if name.starts_with("vrchat_") => Lucide::Users,
 		"vrcx_query" => Lucide::Database,

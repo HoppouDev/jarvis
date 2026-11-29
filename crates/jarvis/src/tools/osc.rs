@@ -6,7 +6,6 @@ use rig_core::completion::ToolDefinition;
 use rig_core::completion::message::ToolName;
 use serde_json::{Map, Value};
 
-use crate::size::{clamped_height, listed};
 use crate::{Osc, OscValue};
 
 pub(super) const OSC_QUERY_TOOL: &str = "osc_query";
@@ -159,7 +158,7 @@ pub(super) async fn set_height(osc: &dyn Osc, arguments: &Map<String, Value>) ->
 		Ok(listing) => listing,
 		Err(error) => return format!("Could not read: {error}"),
 	};
-	match clamped_height(&listing, |_| height as f32) {
+	match clamped_height(&listing, height as f32) {
 		Ok(target) => match osc.send("/avatar/eyeheight", OscValue::Float(target)).await {
 			Ok(()) => format!("Set the eye height to {target:.2} m."),
 			Err(error) => format!("Could not send: {error}"),
@@ -203,4 +202,63 @@ fn only_vrcfury_internals_are_off_limits() {
 	] {
 		assert!(!vrcfury_internal(feature), "{feature}");
 	}
+}
+
+/// The value of `path` in an `Osc::query` listing (`path type = [value]`).
+pub(crate) fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
+	listing.lines().find_map(|line| {
+		let rest = line.strip_prefix(path)?.strip_prefix(' ')?;
+		let (_, value) = rest.split_once(" = ")?;
+		Some(value.trim_start_matches('[').trim_end_matches(']').trim())
+	})
+}
+
+/// `wanted` within the world's limits, or why the avatar can't change size.
+fn clamped_height(listing: &str, wanted: f32) -> Result<f32, String> {
+	let number = |path| -> Option<f32> { listed(listing, path)?.parse().ok() };
+	if listed(listing, "/avatar/eyeheightscalingallowed") == Some("false") {
+		return Err("This world doesn't allow avatar scaling.".to_owned());
+	}
+	let current = number("/avatar/eyeheight").ok_or("VRChat didn't report your height.")?;
+	let (min, max) = (
+		number("/avatar/eyeheightmin").unwrap_or(0.2),
+		number("/avatar/eyeheightmax").unwrap_or(5.0),
+	);
+	let clamped = wanted.clamp(min, max);
+	if (clamped - current).abs() < 0.01 && (wanted - current).abs() >= 0.01 {
+		return Err(format!(
+			"You're already as {} as this world allows.",
+			if wanted > current { "big" } else { "small" }
+		));
+	}
+	Ok(clamped)
+}
+
+#[test]
+fn heights_stay_within_the_world_limits() {
+	let listing = |height: f32, allowed: bool| {
+		format!(
+			"/avatar/change s = [\"avtr_x\"]\n/avatar/eyeheight f = [{height}]\n\
+			 /avatar/eyeheightmax f = [5.0]\n/avatar/eyeheightmin f = [0.2]\n\
+			 /avatar/eyeheightscalingallowed T = [{allowed}]"
+		)
+	};
+	assert_eq!(clamped_height(&listing(0.735, true), 1.735), Ok(1.735));
+	assert_eq!(clamped_height(&listing(4.5, true), 5.5), Ok(5.0));
+	assert_eq!(clamped_height(&listing(0.735, true), -0.265), Ok(0.2));
+	assert!(
+		clamped_height(&listing(5.0, true), 6.0)
+			.unwrap_err()
+			.contains("big")
+	);
+	assert!(
+		clamped_height(&listing(0.2, true), -0.8)
+			.unwrap_err()
+			.contains("small")
+	);
+	assert!(
+		clamped_height(&listing(1.0, false), 2.0)
+			.unwrap_err()
+			.contains("scaling")
+	);
 }

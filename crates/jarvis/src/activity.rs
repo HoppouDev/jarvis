@@ -3,7 +3,7 @@
 /// What Jarvis reports while answering, for a host that shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
-	/// One action: a tool call, an OpenRouter web search or a size change.
+	/// One action: a tool call or an OpenRouter web search.
 	Action(Action),
 	/// The answer so far as it streams in, as plain as the final one. Empty when
 	/// what streamed turned into tool calls instead, so a host clears it.

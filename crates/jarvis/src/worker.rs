@@ -3,7 +3,7 @@
 use std::sync::{Arc, mpsc};
 
 use crate::models::{fetch_models, supported_reasoning};
-use crate::{Activity, History, ModelInfo, Osc, Progress, Settings, ask, memory, runtime, size};
+use crate::{Activity, History, ModelInfo, Osc, Progress, Settings, ask, memory, runtime};
 
 pub(crate) type Reply = Box<dyn FnOnce(anyhow::Result<String>) + Send>;
 
@@ -59,13 +59,6 @@ impl Jarvis {
 						continue;
 					}
 				};
-				if let Some(delta) = size::size_command(&question) {
-					reply(match osc.as_deref() {
-						Some(osc) => runtime.block_on(size::resize(osc, delta, &activity)),
-						None => Err(anyhow::anyhow!("OSC is not running")),
-					});
-					continue;
-				}
 				if switched_model(&mut talked_with, &settings) {
 					// A new model starts clean: no history, so no stale prompt-cache prefix,
 					// and its own limits. The saved session goes only when memory is on,

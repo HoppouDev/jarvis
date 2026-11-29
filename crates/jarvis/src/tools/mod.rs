@@ -8,12 +8,13 @@ use crate::{Osc, Settings};
 pub(crate) mod fetch;
 mod osc;
 pub(crate) mod screenshot;
+mod skills;
 pub(crate) mod time;
 pub mod vrchat;
 pub mod vrcx;
 
 /// The tools `settings` turn on, `osc` saying whether the host has a VRChat OSC
-/// connection. `current_time` is always offered.
+/// connection. `current_time` is always offered, and `use_skill` with any skill whose tools are.
 pub(crate) fn offered(settings: &Settings, osc: bool) -> Vec<ToolDefinition> {
 	let mut offered = vec![time::time_tool()];
 	if settings.screenshot && cfg!(any(target_os = "linux", windows)) {
@@ -32,6 +33,7 @@ pub(crate) fn offered(settings: &Settings, osc: bool) -> Vec<ToolDefinition> {
 	if settings.vrcx && vrcx::database().is_some() {
 		offered.push(vrcx::tool());
 	}
+	offered.extend(skills::tool(&offered));
 	offered
 }
 
@@ -68,6 +70,7 @@ pub(crate) async fn run(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Setti
 		(osc::OSC_SEND_TOOL, Some(osc)) => osc::send(osc, arguments).await,
 		(osc::SET_HEIGHT_TOOL, Some(osc)) => osc::set_height(osc, arguments).await,
 		(osc::GET_HEIGHT_TOOL, Some(osc)) => osc::get_height(osc).await,
+		(skills::USE_SKILL_TOOL, _) => skills::run(text("name")),
 		_ => "Unknown tool.".to_owned(),
 	}
 }

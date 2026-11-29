@@ -15,8 +15,8 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
   deleting, spending) blocked unless allowed.
 - VRCX's local database, if you use VRCX: friends, bios, where friends were
   and whom you met, answered without VRChat requests.
-- "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m without
-  calling the model.
+- "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m, through
+  the `resize_avatar` skill and the height tools.
 - Memory with rig-memory: conversations are kept between runs and summarized
   as they grow.
 

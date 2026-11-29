@@ -9,13 +9,12 @@ Modules (`lib.rs` holds `Osc`, `OscValue` and the re-exports):
   rounds, `PREAMBLE`, `plain`, and the fake chat server tests use.
 - `settings.rs`: `Settings`, saving it and the key; `models.rs`: `/models`,
   `balance`, `supported_reasoning`.
-- `wake.rs`: `question`, `correct_command`; `size.rs`: inflate/deflate and
-  eye-height limits.
+- `wake.rs`: `question`, `correct_command`.
 - `activity.rs`: `Progress`, `Action`, `History` and the action lines;
   `memory.rs`; `speech.rs`: `final_answer` and its sentences.
 - `tools/`: `offered` (the tools a question gets) and `run` in `mod.rs`, then
   one module per tool family: `time`, `fetch`, `osc`, `screenshot/` (with
-  its desktop and SteamVR sources), `vrchat`, `vrcx`.
+  its desktop and SteamVR sources), `vrchat`, `vrcx`, and `skills`.
 
 Behaviour:
 
@@ -77,20 +76,26 @@ Behaviour:
   the model decides, and `PREAMBLE` limits searching to current information.
   `offers_web_search_and_cache_marker_only_to_openrouter` checks the request
   body against a local fake server (no key or network).
-- "Jarvis, inflate" / "Jarvis, deflate" (the whole question, trailing
-  punctuation ignored) are `size_command`s handled on the worker without the
-  model, key or memory: `resize` reads `/avatar` over OSCQuery once and sends
-  `/avatar/eyeheight` ±1 m, clamped to `eyeheightmin`/`eyeheightmax` (0.2-5 m
-  by default). It refuses when `eyeheightscalingallowed` is false or the
-  height is already at the limit. Live VRChat reported the height as
+- With the OSC tools, the model gets `get_height` (the eye height and the
+  world's limits) and `set_height` (metres): it reads `/avatar` over OSCQuery
+  once and sends `/avatar/eyeheight` clamped to
+  `eyeheightmin`/`eyeheightmax` (0.2-5 m by default, `clamped_height`),
+  refusing when `eyeheightscalingallowed` is false or the height is already
+  at the limit. Live VRChat reported the height as
   `/avatar/eyeheight f = [0.735]`.
-  With the OSC tools, the model also gets `set_height` (metres), clamped and
-  refused the same way (`clamped_height`), and `get_height` (the height and
-  the world's limits).
+- Skills (`tools/skills.rs`): instructions in `assets/skills/*.md`, listed
+  one line each in the `use_skill` tool's description and returned whole when
+  the model calls it, so they cost the prompt little until used. A skill is
+  offered only when every tool it names is. `resize_avatar` is
+  "Jarvis, inflate" / "Jarvis, deflate": `get_height`, then `set_height`
+  ±1 m; "inflate to <height>" / "deflate to <height>" is `set_height` alone.
+  It is a model call like any question (it used to be handled on the worker
+  without the model or key).
   Whole-command recognition aliases also accept "inflates", "inflated",
   "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
   "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`
-  uses the same matcher to replace the command with "inflate" or "deflate"
+  uses that matcher (`size_command`) to replace the command with "inflate" or
+  "deflate"
   in the app's final transcript before preview, chatbox, TTS and Jarvis dispatch,
   preserving the wake word and punctuation. Only when Jarvis is enabled;
   never rewrite ordinary STT text or fuzzy-match longer requests into avatar actions.
@@ -140,8 +145,7 @@ Behaviour:
   lines, via `Osc::query`) and `osc_send` (`Osc::send`, which types avatar
   parameters from their OSCQuery declaration). `Jarvis::new` takes the host's
   `Arc<dyn Osc>` (poibox wraps its `Chatbox`), so there is one VRChat OSC
-  connection and this crate needs no OSC dependency. The size commands use it
-  too.
+  connection and this crate needs no OSC dependency.
 - `vrcfury_internal` hides VRCFury bookkeeping (`VF<n>_TC_…` tracking control,
   `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
   `osc_send`; changing tracking control can disable head, hand or foot tracking.
@@ -175,8 +179,8 @@ Behaviour:
   (through `plain`), and an empty one when a round's text turns into tool
   calls, so hosts clear it; and `Progress::Action` with an `Action` for each
   action. Its `summary` is one line: tool calls as `name key=value…: ok` or
-  the failure text (`describe_call`), screenshots with their caption, size
-  commands as `resize /avatar/eyeheight=…`, and OpenRouter web searches from
+  the failure text (`describe_call`), screenshots with their caption, and
+  OpenRouter web searches from
   the raw response (`web_searches`: `usage.server_tool_use.web_search_requests`
   and the hosts of `annotations[].url_citation`; the query isn't reported).
   Its `detail` is the call's pretty arguments and whole result (`call_detail`)

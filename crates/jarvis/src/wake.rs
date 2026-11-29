@@ -1,7 +1,5 @@
 //! The wake word: which sentences are questions for Jarvis.
 
-use crate::size::size_command;
-
 /// The question in a finished sentence that starts with the wake word ("Jarvis"
 /// or "Hey Jarvis"), without it, if any.
 pub fn question(text: &str) -> Option<&str> {
@@ -23,15 +21,28 @@ fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
 	Some(rest.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
+/// "inflate" or "deflate" when that, or a mishearing of it, is the whole question.
+fn size_command(question: &str) -> Option<&'static str> {
+	let word = question
+		.trim()
+		.trim_end_matches(|c: char| !c.is_alphanumeric())
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
+		.to_ascii_lowercase();
+	match word.as_str() {
+		// Whole-command aliases keep Parakeet mishearings out of ordinary dictation.
+		"inflate" | "inflates" | "inflated" | "in flight" | "in-flight" => Some("inflate"),
+		"deflate" | "deflates" | "deflated" | "deflayed" | "defleit" | "de flat" => Some("deflate"),
+		_ => None,
+	}
+}
+
 /// Corrects a complete Jarvis size command, preserving its prefix and punctuation.
 /// Returns `None` for unchanged text and ordinary questions or dictation.
 pub fn correct_command(text: &str) -> Option<String> {
 	let question = question(text)?;
-	let command = if size_command(question)? > 0.0 {
-		"inflate"
-	} else {
-		"deflate"
-	};
+	let command = size_command(question)?;
 	let end = question
 		.trim_end_matches(|c: char| !c.is_alphanumeric())
 		.len();
@@ -107,5 +118,39 @@ fn corrects_command_text_without_rewriting_other_speech() {
 		"Jarvis, don't deflate",
 	] {
 		assert_eq!(correct_command(text), None, "{text}");
+	}
+}
+
+#[test]
+fn size_commands_accept_recognition_variants_only_as_whole_jarvis_requests() {
+	for (text, delta) in [
+		("Jarvis, inflate.", "inflate"),
+		("Jarvis, inflates.", "inflate"),
+		("Jarvis inflated!", "inflate"),
+		("JARVIS, IN FLIGHT?", "inflate"),
+		("Jarvis, in-flight.", "inflate"),
+		("Jarvis, in   flight.", "inflate"),
+		("Jarvis, deflate.", "deflate"),
+		("Jarvis, deflates.", "deflate"),
+		("Jarvis, deflated!", "deflate"),
+		("Jarvis deflayed", "deflate"),
+		("Jarvis, defleit.", "deflate"),
+		("Jarvis, de flat.", "deflate"),
+	] {
+		assert_eq!(question(text).and_then(size_command), Some(delta), "{text}");
+	}
+	for text in [
+		"inflate",
+		"in flight",
+		"deflayed",
+		"Jarvisfoo defleit",
+		"I told Jarvis to deflate",
+		"Jarvis, inflate my balloon",
+		"Jarvis, what does defleit mean?",
+		"Jarvis, in flight entertainment",
+		"Jarvis, don't deflate",
+		"Jarvis, inflate or deflate",
+	] {
+		assert_eq!(question(text).and_then(size_command), None, "{text}");
 	}
 }

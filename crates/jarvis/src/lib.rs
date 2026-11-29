@@ -6,7 +6,6 @@ mod ask;
 mod memory;
 mod models;
 mod settings;
-mod size;
 mod speech;
 mod tools;
 mod wake;
@@ -25,7 +24,7 @@ pub use jarvis_vr_capture as vr_capture;
 /// A future the host's [`Osc`] returns.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// The VRChat OSC connection behind the avatar tools and size commands, supplied
+/// The VRChat OSC connection behind the avatar tools, supplied
 /// by the host app so Jarvis shares its one connection.
 pub trait Osc: Send + Sync {
 	/// The OSCQuery node at `path` (such as `/avatar/parameters`): one
