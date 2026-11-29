@@ -18,8 +18,12 @@ pub(super) const NOTIFICATIONS_TOOL: &str = "notifications";
 pub(super) const RESPOND_TOOL: &str = "respond";
 pub(super) const CHANGE_AVATAR_TOOL: &str = "change_avatar";
 pub(super) const BOOP_TOOL: &str = "boop";
+pub(super) const WORLD_INSTANCES_TOOL: &str = "world_instances";
 
-pub(super) const TOOLS: [&str; 8] = [
+/// Most instances listed, busiest first.
+const MOST_INSTANCES: usize = 10;
+
+pub(super) const TOOLS: [&str; 9] = [
 	INVITE_TOOL,
 	REQUEST_INVITE_TOOL,
 	JOIN_TOOL,
@@ -28,6 +32,7 @@ pub(super) const TOOLS: [&str; 8] = [
 	RESPOND_TOOL,
 	CHANGE_AVATAR_TOOL,
 	BOOP_TOOL,
+	WORLD_INSTANCES_TOOL,
 ];
 
 pub(super) fn tools() -> Vec<ToolDefinition> {
@@ -59,10 +64,23 @@ pub(super) fn tools() -> Vec<ToolDefinition> {
 		),
 		tool(
 			JOIN_TOOL,
-			"Send the user an invite to a friend's instance, so they can join them. Says \
-			 so when the friend is offline or in an instance the user can't join.",
-			friend(),
+			"Send the user an invite to a friend's instance, or to an instance location \
+			 from world_instances, so they can go there. Says so when the friend is \
+			 offline or in an instance the user can't join.",
+			serde_json::json!({"user": {
+				"type": "string",
+				"description": "A friend's display name or user id (usr_…), or an instance location (wrld_…:…)"
+			}}),
 			&["user"],
+		),
+		tool(
+			WORLD_INSTANCES_TOOL,
+			"List a world's public instances, busiest first, with player counts and \
+			 regions, and how many players are in non-public ones. Without a world, the \
+			 world the user is in. Pass a listed location to join to go there; never \
+			 read locations out.",
+			serde_json::json!({"world": {"type": "string", "description": "World name or id (wrld_…); empty for the current world"}}),
+			&[],
 		),
 		tool(
 			CREATE_INSTANCE_TOOL,
@@ -139,6 +157,7 @@ impl Account {
 			}
 			CHANGE_AVATAR_TOOL => self.change_avatar(settings, text("avatar")).await,
 			BOOP_TOOL => self.boop(settings, text("user")).await,
+			WORLD_INSTANCES_TOOL => self.world_instances(settings, text("world")).await,
 			_ => Err("Unknown tool.".to_owned()),
 		};
 		done.unwrap_or_else(|why| why)
@@ -170,6 +189,11 @@ impl Account {
 	}
 
 	async fn join(&self, settings: &Settings, user: &str) -> Result<String, String> {
+		let user = user.trim();
+		if user.starts_with("wrld_") && user.contains(':') {
+			self.invite_myself(settings, user).await?;
+			return Ok("Sent you an invite to that instance.".to_owned());
+		}
 		let id = self.resolve_friend(settings, user).await?;
 		let friend = self
 			.json(
@@ -376,6 +400,29 @@ impl Account {
 		Ok(format!("Switched to {name}."))
 	}
 
+	async fn world_instances(&self, settings: &Settings, world: &str) -> Result<String, String> {
+		let here = if world.trim().is_empty() {
+			Some(self.current_location(settings).await?)
+		} else {
+			None
+		};
+		let world_id = match &here {
+			Some(location) => location.split(':').next().unwrap_or("").to_owned(),
+			None => self.resolve_world(settings, world).await?.0,
+		};
+		let found = self
+			.json(
+				settings,
+				serde_json::json!({
+					"operation_id": "getWorld",
+					"path": {"worldId": world_id},
+					"fields": ["name", "capacity", "instances", "privateOccupants"]
+				}),
+			)
+			.await?;
+		Ok(instances_report(&found, &world_id, here.as_deref()))
+	}
+
 	async fn boop(&self, settings: &Settings, user: &str) -> Result<String, String> {
 		let id = self.resolve_friend(settings, user).await?;
 		self.json(
@@ -551,6 +598,53 @@ impl Account {
 		self.call(settings, send.as_object().expect("an object"))
 			.await
 	}
+}
+
+/// A world's public instances for the model, busiest first: location, players
+/// and region, marking the user's own (`here`).
+fn instances_report(world: &Value, world_id: &str, here: Option<&str>) -> String {
+	let name = world["name"].as_str().unwrap_or(world_id);
+	let mut instances: Vec<(&str, u64)> = world["instances"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.filter_map(|entry| Some((entry.get(0)?.as_str()?, entry.get(1)?.as_u64()?)))
+		.collect();
+	instances.sort_by_key(|(_, players)| std::cmp::Reverse(*players));
+	let capacity = world["capacity"]
+		.as_u64()
+		.map_or(String::new(), |capacity| {
+			format!(", {capacity} per instance")
+		});
+	let mut text = format!(
+		"{name}{capacity}: {} public instance{}.",
+		instances.len(),
+		if instances.len() == 1 { "" } else { "s" }
+	);
+	for (id, players) in instances.iter().take(MOST_INSTANCES) {
+		let location = format!("{world_id}:{id}");
+		let region = id
+			.split("~region(")
+			.nth(1)
+			.and_then(|rest| rest.split(')').next())
+			.unwrap_or("us");
+		let yours = if here == Some(location.as_str()) {
+			" (the user's)"
+		} else {
+			""
+		};
+		text += &format!("\n{location}: {players} players, {region}{yours}");
+	}
+	if instances.len() > MOST_INSTANCES {
+		text += &format!(
+			"\n({} quieter ones not listed)",
+			instances.len() - MOST_INSTANCES
+		);
+	}
+	if let Some(private) = world["privateOccupants"].as_u64().filter(|n| *n > 0) {
+		text += &format!("\n{private} players in non-public instances.");
+	}
+	text
 }
 
 /// The id and name of the item in `list` whose `key` is `name` (case-insensitive).
@@ -819,6 +913,53 @@ fn accepting_an_invite_sends_the_user_there() {
 	);
 	assert!(
 		lines[1].starts_with("POST /invite/myself/to/wrld_1:9 "),
+		"{lines:?}"
+	);
+}
+
+#[test]
+fn lists_a_worlds_instances_busiest_first() {
+	let world = serde_json::json!({
+		"name": "The Black Cat",
+		"capacity": 32,
+		"privateOccupants": 7,
+		"instances": [["1~region(eu)", 3, {}], ["2", 20, {}]]
+	});
+	assert_eq!(
+		instances_report(&world, "wrld_c", Some("wrld_c:1~region(eu)")),
+		"The Black Cat, 32 per instance: 2 public instances.\n\
+		 wrld_c:2: 20 players, us\n\
+		 wrld_c:1~region(eu): 3 players, eu (the user's)\n\
+		 7 players in non-public instances."
+	);
+}
+
+#[test]
+fn lists_the_current_worlds_instances_and_joins_one() {
+	let (account, server) = fake_account(
+		"instances",
+		vec![
+			serde_json::json!({"id": "usr_me", "presence": {"world": "wrld_c", "instance": "1"}}),
+			serde_json::json!({"name": "Cat", "instances": [["1", 2, {}], ["9", 5, {}]]}),
+			serde_json::json!({}),
+		],
+	);
+	let settings = settings();
+	let runtime = crate::runtime().unwrap();
+	let run = |name: &str, arguments: Value| {
+		runtime.block_on(account.social(name, arguments.as_object().unwrap(), &settings))
+	};
+	let listed = run(WORLD_INSTANCES_TOOL, serde_json::json!({}));
+	assert!(listed.contains("wrld_c:9: 5 players"), "{listed}");
+	assert_eq!(
+		run(JOIN_TOOL, serde_json::json!({"user": "wrld_c:9"})),
+		"Sent you an invite to that instance."
+	);
+	let requests = server.join().unwrap();
+	let lines = first_lines(&requests);
+	assert!(lines[1].starts_with("GET /worlds/wrld_c "), "{lines:?}");
+	assert!(
+		lines[2].starts_with("POST /invite/myself/to/wrld_c:9 "),
 		"{lines:?}"
 	);
 }

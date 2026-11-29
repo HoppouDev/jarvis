@@ -94,7 +94,8 @@ Behaviour:
   With the VRChat tools: `host_hangout` (`create_instance`, then `invite`s),
   `join_friend` (`join`, else `request_invite`), `whats_happening` (VRCX,
   else `getFriends`), `check_notifications` (`notifications`, `respond` only
-  when asked) and `pick_world`. With the OSC tools, `game_actions` (jump,
+  when asked), `pick_world` and `browse_instances` (`world_instances`, then
+  `join` when asked to move). With the OSC tools, `game_actions` (jump,
   mute through `MuteSelf` then `Voice`, walk, snap-turn, quick menu).
   A test checks every tool a skill names exists.
   Whole-command recognition aliases also accept "inflates", "inflated",
@@ -257,7 +258,11 @@ Behaviour:
 - `tools/vrchat/social.rs`: tools that act for the user, offered with the
   VRChat API tools: `invite`, `request_invite`, `join`, `create_instance`
   (friends+ unless asked, `us` region), `notifications`, `respond`,
-  `change_avatar`, `boop`, and `friend_request`. Each looks names up itself
+  `change_avatar`, `boop`, `world_instances`, and `friend_request`.
+  `world_instances` reads one `getWorld` (the current world when none is
+  named): its public `instances` (id, players) busiest first, 10 at most,
+  with regions, the user's own marked, and `privateOccupants`; `join` also
+  takes a listed `wrld_…:…` location. Each looks names up itself
   (`resolve_friend`, `resolve_user`, `resolve_world`, `current_location`)
   so the model never handles ids. With `Settings::vrcx` on, VRCX's friend
   list, visits and avatar cache answer first and cost no requests; otherwise

@@ -15,7 +15,7 @@ struct Skill {
 	instructions: &'static str,
 }
 
-const SKILLS: [Skill; 7] = [
+const SKILLS: [Skill; 8] = [
 	Skill {
 		name: "resize_avatar",
 		description: "the user says \"inflate\" or \"deflate\" (or a mishearing such as \
@@ -55,6 +55,13 @@ const SKILLS: [Skill; 7] = [
 		              accept or decline one",
 		tools: &["notifications", "respond"],
 		instructions: include_str!("../../assets/skills/check_notifications.md"),
+	},
+	Skill {
+		name: "browse_instances",
+		description: "the user asks about other instances of the current world or of any \
+		              world, or to move to one",
+		tools: &["world_instances", "join"],
+		instructions: include_str!("../../assets/skills/browse_instances.md"),
 	},
 	Skill {
 		name: "pick_world",
@@ -132,6 +139,7 @@ fn offers_skills_only_with_their_tools() {
 		"whats_happening",
 		"check_notifications",
 		"pick_world",
+		"browse_instances",
 	] {
 		assert!(
 			social.description.contains(&format!("{name}: when")),

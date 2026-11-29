@@ -15,7 +15,9 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
   deleting, spending) blocked unless allowed.
 - Social actions by voice, to online friends only: invite, join, ask for an
   invite, create an instance ("make a friends plus in The Black Cat and
-  invite Bob"), answer notifications, switch to a favourite avatar, boop.
+  invite Bob"), answer notifications, switch to a favourite avatar, boop,
+  and browse a world's public instances ("are there busier instances
+  here?") and move to one.
 - VRCX's local database, if you use VRCX: friends, bios, where friends were
   and whom you met, answered without VRChat requests.
 - In-game actions over OSC: jump, mute or unmute, walk, turn, open the quick
