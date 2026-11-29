@@ -13,6 +13,9 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
 - VRChat's web API, once logged in: Jarvis looks operations up in the bundled
   spec and calls them as you, with unsafe ones (unfriending, blocking,
   deleting, spending) blocked unless allowed.
+- Social actions by voice, to online friends only: invite, join, ask for an
+  invite, create an instance ("make a friends plus in The Black Cat and
+  invite Bob"), answer notifications, switch to a favourite avatar, boop.
 - VRCX's local database, if you use VRCX: friends, bios, where friends were
   and whom you met, answered without VRChat requests.
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m, through

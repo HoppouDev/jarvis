@@ -91,6 +91,10 @@ Behaviour:
   ±1 m; "inflate to <height>" / "deflate to <height>" is `set_height` alone.
   It is a model call like any question (it used to be handled on the worker
   without the model or key).
+  With the VRChat tools: `host_hangout` (`create_instance`, then `invite`s),
+  `join_friend` (`join`, else `request_invite`), `whats_happening` (VRCX,
+  else `getFriends`), `check_notifications` (`notifications`, `respond` only
+  when asked) and `pick_world`. A test checks every tool a skill names exists.
   Whole-command recognition aliases also accept "inflates", "inflated",
   "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
   "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`
