@@ -23,7 +23,7 @@ pub(crate) fn size_command(question: &str) -> Option<f32> {
 }
 
 /// The value of `path` in an `Osc::query` listing (`path type = [value]`).
-fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
+pub(crate) fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
 	listing.lines().find_map(|line| {
 		let rest = line.strip_prefix(path)?.strip_prefix(' ')?;
 		let (_, value) = rest.split_once(" = ")?;

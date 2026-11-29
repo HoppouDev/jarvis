@@ -85,7 +85,8 @@ Behaviour:
   height is already at the limit. Live VRChat reported the height as
   `/avatar/eyeheight f = [0.735]`.
   With the OSC tools, the model also gets `set_height` (metres), clamped and
-  refused the same way (`clamped_height`).
+  refused the same way (`clamped_height`), and `get_height` (the height and
+  the world's limits).
   Whole-command recognition aliases also accept "inflates", "inflated",
   "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
   "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`

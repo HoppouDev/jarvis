@@ -1,4 +1,4 @@
-//! `osc_query`, `osc_send` and `set_height`: VRChat over the host's OSC connection.
+//! `osc_query`, `osc_send`, `get_height` and `set_height`: VRChat over the host's OSC connection.
 
 use std::time::Duration;
 
@@ -6,14 +6,15 @@ use rig_core::completion::ToolDefinition;
 use rig_core::completion::message::ToolName;
 use serde_json::{Map, Value};
 
-use crate::size::clamped_height;
+use crate::size::{clamped_height, listed};
 use crate::{Osc, OscValue};
 
 pub(super) const OSC_QUERY_TOOL: &str = "osc_query";
 pub(super) const OSC_SEND_TOOL: &str = "osc_send";
 pub(super) const SET_HEIGHT_TOOL: &str = "set_height";
+pub(super) const GET_HEIGHT_TOOL: &str = "get_height";
 
-pub(super) fn osc_tools() -> [ToolDefinition; 3] {
+pub(super) fn osc_tools() -> [ToolDefinition; 4] {
 	let name = |name| ToolName::new(name).expect("non-empty tool name");
 	[
 		ToolDefinition::new(
@@ -55,6 +56,11 @@ pub(super) fn osc_tools() -> [ToolDefinition; 3] {
 				"required": ["height"],
 				"additionalProperties": false
 			}),
+		),
+		ToolDefinition::new(
+			name(GET_HEIGHT_TOOL),
+			"The user's avatar eye height in metres, and the heights this world allows.",
+			serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
 		),
 	]
 }
@@ -106,6 +112,42 @@ pub(super) async fn send(osc: &dyn Osc, arguments: &Map<String, Value>) -> Strin
 		}
 		Err(error) => format!("Could not send: {error}"),
 	}
+}
+
+/// `get_height`: the avatar's eye height and the world's limits.
+pub(super) async fn get_height(osc: &dyn Osc) -> String {
+	match osc.query("/avatar").await {
+		Ok(listing) => height_report(&listing),
+		Err(error) => format!("Could not read: {error}"),
+	}
+}
+
+fn height_report(listing: &str) -> String {
+	let number = |path| -> Option<f32> { listed(listing, path)?.parse().ok() };
+	let Some(height) = number("/avatar/eyeheight") else {
+		return "Could not read: VRChat didn't report the height.".to_owned();
+	};
+	let (min, max) = (
+		number("/avatar/eyeheightmin").unwrap_or(0.2),
+		number("/avatar/eyeheightmax").unwrap_or(5.0),
+	);
+	let scaling = if listed(listing, "/avatar/eyeheightscalingallowed") == Some("false") {
+		"; this world doesn't allow scaling"
+	} else {
+		""
+	};
+	format!("Eye height {height:.2} m (this world allows {min:.2} to {max:.2} m{scaling}).")
+}
+
+#[test]
+fn reports_height_and_limits() {
+	let listing = "/avatar/eyeheight f = [0.735]\n/avatar/eyeheightmax f = [5.0]\n\
+		/avatar/eyeheightmin f = [0.2]\n/avatar/eyeheightscalingallowed T = [false]";
+	assert_eq!(
+		height_report(listing),
+		"Eye height 0.74 m (this world allows 0.20 to 5.00 m; this world doesn't allow scaling)."
+	);
+	assert!(height_report("").starts_with("Could not read"));
 }
 
 /// `set_height`: the avatar's eye height, within the world's limits.

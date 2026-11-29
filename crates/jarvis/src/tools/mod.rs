@@ -67,6 +67,7 @@ pub(crate) async fn run(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Setti
 		(osc::OSC_QUERY_TOOL, Some(osc)) => osc::query(osc, text("path")).await,
 		(osc::OSC_SEND_TOOL, Some(osc)) => osc::send(osc, arguments).await,
 		(osc::SET_HEIGHT_TOOL, Some(osc)) => osc::set_height(osc, arguments).await,
+		(osc::GET_HEIGHT_TOOL, Some(osc)) => osc::get_height(osc).await,
 		_ => "Unknown tool.".to_owned(),
 	}
 }
