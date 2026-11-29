@@ -268,7 +268,10 @@ Behaviour:
   list, visits and avatar cache answer first and cost no requests; otherwise
   online friends (`getFriends`), favourites then `searchWorlds`, and
   `getCurrentUser`'s `presence`. Invites, joins and boops only go to online
-  friends, as misheard names would otherwise reach strangers. All requests go
+  friends, ids included, as misheard names would otherwise reach strangers.
+  The tools read VRChat's whole reply (`Account::fetch`, through `json`);
+  only `vrchat_api_call` gets the slimmed, cut text (`worded`), so a long
+  reply such as `selectAvatar`'s account can't break a tool. All requests go
   through `Account::call`, so the burst limit caps how many actions a minute
   can take (`create_instance` can use all five).
 - `tools/vrcx.rs` (`Settings::vrcx`, off): `vrcx_query` runs one SQLite SELECT on

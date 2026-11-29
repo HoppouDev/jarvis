@@ -23,18 +23,6 @@ pub(super) const WORLD_INSTANCES_TOOL: &str = "world_instances";
 /// Most instances listed, busiest first.
 const MOST_INSTANCES: usize = 10;
 
-pub(super) const TOOLS: [&str; 9] = [
-	INVITE_TOOL,
-	REQUEST_INVITE_TOOL,
-	JOIN_TOOL,
-	CREATE_INSTANCE_TOOL,
-	NOTIFICATIONS_TOOL,
-	RESPOND_TOOL,
-	CHANGE_AVATAR_TOOL,
-	BOOP_TOOL,
-	WORLD_INSTANCES_TOOL,
-];
-
 pub(super) fn tools() -> Vec<ToolDefinition> {
 	let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
 		ToolDefinition::new(
@@ -266,6 +254,12 @@ impl Account {
 			.as_str()
 			.ok_or("VRChat didn't say where the instance is.")?;
 		self.invite_myself(settings, location).await?;
+		// An id given as the world isn't a name to say.
+		let world_name = if world_name.starts_with("wrld_") {
+			"that world"
+		} else {
+			&world_name
+		};
 		Ok(format!(
 			"Created a {kind} instance of {world_name} and sent you an invite to it."
 		))
@@ -448,41 +442,22 @@ impl Account {
 		self.vrcx.as_deref().filter(|_| settings.vrcx)
 	}
 
-	/// A call's JSON reply, or the reply text when VRChat refused or failed it.
-	async fn json(&self, settings: &Settings, arguments: Value) -> Result<Value, String> {
-		let reply = self
-			.call(settings, arguments.as_object().expect("an object"))
-			.await;
-		let body = reply
-			.strip_prefix("VRChat answered 2")
-			.and_then(|rest| rest.split_once(": "))
-			.map(|(_, body)| body);
-		// The first value only: a cached reply has a note after it.
-		let value = body.and_then(|body| {
-			serde_json::Deserializer::from_str(body)
-				.into_iter::<Value>()
-				.next()
-				.and_then(Result::ok)
-		});
-		value.ok_or(reply)
-	}
-
-	/// A friend's user id: a `usr_…` id as given, else a display name from VRCX's
-	/// friend list or the online friends.
+	/// A friend's user id, from a `usr_…` id or a display name, checked against
+	/// VRCX's friend list or the online friends: never a stranger's.
 	pub(super) async fn resolve_friend(
 		&self,
 		settings: &Settings,
 		user: &str,
 	) -> Result<String, String> {
 		let user = user.trim();
-		if user.starts_with("usr_") {
-			return Ok(user.to_owned());
-		}
-		if let Some(id) = self
-			.vrcx_db(settings)
-			.and_then(|db| crate::vrcx::friend_id(db, user))
-		{
-			return Ok(id);
+		let by_id = user.starts_with("usr_");
+		if let Some(db) = self.vrcx_db(settings) {
+			if by_id && crate::vrcx::is_friend(db, user) {
+				return Ok(user.to_owned());
+			}
+			if let Some(id) = crate::vrcx::friend_id(db, user) {
+				return Ok(id);
+			}
 		}
 		// Online friends only: invites and joins need them online, and it is one request.
 		let friends = self
@@ -495,9 +470,17 @@ impl Account {
 				}),
 			)
 			.await?;
-		named(&friends, "displayName", user)
-			.map(|found| found.0)
-			.ok_or_else(|| format!("{user} isn't one of your online friends."))
+		let found = if by_id {
+			friends
+				.as_array()
+				.into_iter()
+				.flatten()
+				.any(|friend| friend["id"] == user)
+				.then(|| user.to_owned())
+		} else {
+			named(&friends, "displayName", user).map(|found| found.0)
+		};
+		found.ok_or_else(|| format!("{user} isn't one of your online friends."))
 	}
 
 	/// Anyone's user id: a `usr_…` id as given, else an exact display name.
@@ -773,10 +756,14 @@ fn resolves_through_vrchat_without_vrcx() {
 	assert!(lines[1].starts_with("GET /worlds/favorites?"), "{lines:?}");
 	assert!(lines[2].starts_with("GET /worlds?"), "{lines:?}");
 	assert!(lines[3].starts_with("GET /auth/user "), "{lines:?}");
-	// Ids pass through without a request.
+	// Ids are checked against the friends already fetched: no request.
+	assert_eq!(
+		runtime.block_on(account.resolve_friend(&settings, "usr_1")),
+		Ok("usr_1".to_owned())
+	);
 	assert_eq!(
 		runtime.block_on(account.resolve_friend(&settings, "usr_9")),
-		Ok("usr_9".to_owned())
+		Err("usr_9 isn't one of your online friends.".to_owned())
 	);
 }
 
@@ -962,4 +949,25 @@ fn lists_the_current_worlds_instances_and_joins_one() {
 		lines[2].starts_with("POST /invite/myself/to/wrld_c:9 "),
 		"{lines:?}"
 	);
+}
+
+#[test]
+fn reads_long_replies_whole() {
+	// selectAvatar answers with the whole account, far past what the model is sent.
+	let friends: Vec<String> = (0..2000).map(|n| format!("usr_{n}")).collect();
+	let (account, server) = fake_account(
+		"long",
+		vec![
+			serde_json::json!([{"id": "avtr_1", "name": "Fox"}]),
+			serde_json::json!({"id": "usr_me", "friends": friends}),
+		],
+	);
+	let arguments = serde_json::json!({"avatar": "fox"});
+	let reply = crate::runtime().unwrap().block_on(account.social(
+		CHANGE_AVATAR_TOOL,
+		arguments.as_object().unwrap(),
+		&settings(),
+	));
+	assert_eq!(reply, "Switched to Fox.");
+	assert!(first_lines(&server.join().unwrap())[1].starts_with("PUT /avatars/avtr_1/select "));
 }

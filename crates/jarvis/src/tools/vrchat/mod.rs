@@ -178,24 +178,33 @@ impl Default for Account {
 struct Gate {
 	/// When the calls of the last minute were sent.
 	sent: Vec<Instant>,
-	/// GET replies of the last minute, by the call's arguments.
-	replies: HashMap<String, (Instant, String)>,
+	/// GET replies of the last minute (status and body), by the call's arguments.
+	replies: HashMap<String, (Instant, reqwest::StatusCode, String)>,
+}
+
+/// What VRChat answered, before it is worded for the model.
+struct Fetched {
+	status: reqwest::StatusCode,
+	body: String,
+	/// Seconds since it was fetched, when it is a reply already fetched.
+	age: Option<u64>,
 }
 
 const GAP: Duration = Duration::from_secs(60);
 const BURST: usize = 5;
 
 impl Gate {
-	/// `Err` with the reply to give instead of a request, or reserves a place in
-	/// this minute's burst (`unreserve` gives it back if the request never reaches
-	/// VRChat).
-	fn check(&mut self, key: &str, get: bool) -> Result<(), String> {
-		self.replies.retain(|_, (at, _)| at.elapsed() < GAP);
-		if let Some((at, reply)) = self.replies.get(key).filter(|_| get) {
-			return Err(format!(
-				"{reply} (the same reply as {} s ago: VRChat asks apps not to repeat requests)",
-				at.elapsed().as_secs()
-			));
+	/// The reply already fetched for a repeated GET, `Err` with why nothing may be
+	/// sent, or `Ok(None)` having reserved a place in this minute's burst
+	/// (`unreserve` gives it back if the request never reaches VRChat).
+	fn check(&mut self, key: &str, get: bool) -> Result<Option<Fetched>, String> {
+		self.replies.retain(|_, (at, _, _)| at.elapsed() < GAP);
+		if let Some((at, status, body)) = self.replies.get(key).filter(|_| get) {
+			return Ok(Some(Fetched {
+				status: *status,
+				body: body.clone(),
+				age: Some(at.elapsed().as_secs()),
+			}));
 		}
 		self.sent.retain(|at| at.elapsed() < GAP);
 		if self.sent.len() >= BURST {
@@ -208,7 +217,7 @@ impl Gate {
 			));
 		}
 		self.sent.push(Instant::now());
-		Ok(())
+		Ok(None)
 	}
 
 	fn unreserve(&mut self) {
@@ -432,14 +441,44 @@ impl Account {
 	/// the arguments filled in, sent as the user. The reply, or why there is none,
 	/// as text for the model.
 	async fn call(&self, settings: &Settings, arguments: &Map<String, Value>) -> String {
+		match self.fetch(settings, arguments).await {
+			Ok(fetched) => worded(&fetched, arguments),
+			Err(why) => why,
+		}
+	}
+
+	/// [`Account::call`]'s reply as JSON, whole, for the tools that read it; `Err`
+	/// with the text for the model when VRChat refused or failed it.
+	async fn json(&self, settings: &Settings, arguments: Value) -> Result<Value, String> {
+		let arguments = arguments.as_object().expect("an object");
+		let fetched = self.fetch(settings, arguments).await?;
+		if !fetched.status.is_success() {
+			return Err(worded(&fetched, arguments));
+		}
+		if fetched.body.trim().is_empty() {
+			return Ok(Value::Null);
+		}
+		serde_json::from_str(&fetched.body)
+			.map_err(|error| format!("VRChat's reply wasn't JSON: {error}"))
+	}
+
+	/// The request behind [`Account::call`]: VRChat's status and body, or why there
+	/// is none (refused, limited, logged out or unreachable).
+	async fn fetch(
+		&self,
+		settings: &Settings,
+		arguments: &Map<String, Value>,
+	) -> Result<Fetched, String> {
 		let Some(id) = arguments.get("operation_id").and_then(Value::as_str) else {
-			return "Missing operation_id.".to_owned();
+			return Err("Missing operation_id.".to_owned());
 		};
 		let Some(operation) = operations().iter().find(|op| op.id == id) else {
-			return format!("No VRChat API operation is called {id}; search for one first.");
+			return Err(format!(
+				"No VRChat API operation is called {id}; search for one first."
+			));
 		};
 		if let Some(why) = refusal(operation, settings) {
-			return why;
+			return Err(why);
 		}
 		let empty = Map::new();
 		let object = |key: &str| {
@@ -450,15 +489,15 @@ impl Account {
 		};
 		let path = match fill_path(&operation.path, object("path")) {
 			Ok(path) => path,
-			Err(why) => return why,
+			Err(why) => return Err(why),
 		};
 		let (config, jar) = match self.client(settings) {
 			Ok(client) => client,
-			Err(error) => return format!("Could not call VRChat: {error:#}"),
+			Err(error) => return Err(format!("Could not call VRChat: {error:#}")),
 		};
 		let mut url = match reqwest::Url::parse(&format!("{}{path}", config.base_path)) {
 			Ok(url) => url,
-			Err(error) => return format!("Could not call VRChat: {error}"),
+			Err(error) => return Err(format!("Could not call VRChat: {error}")),
 		};
 		for (key, value) in object("query") {
 			let value = match value {
@@ -474,9 +513,9 @@ impl Account {
 			.gate
 			.lock()
 			.unwrap_or_else(|poisoned| poisoned.into_inner())
-			.check(&key, get);
-		if let Err(reply) = checked {
-			return reply;
+			.check(&key, get)?;
+		if let Some(already) = checked {
+			return Ok(already);
 		}
 		let method = reqwest::Method::from_bytes(operation.method.to_uppercase().as_bytes())
 			.unwrap_or(reqwest::Method::GET);
@@ -497,7 +536,7 @@ impl Account {
 					.lock()
 					.unwrap_or_else(|poisoned| poisoned.into_inner())
 					.unreserve();
-				return format!("Could not reach VRChat: {error}");
+				return Err(format!("Could not reach VRChat: {error}"));
 			}
 		};
 		let _ = self.save(&jar);
@@ -507,36 +546,57 @@ impl Account {
 			.get(reqwest::header::RETRY_AFTER)
 			.and_then(|value| value.to_str().ok())
 			.map(str::to_owned);
-		let text = response.text().await.unwrap_or_default();
-		let fields: Vec<&str> = arguments
-			.get("fields")
-			.and_then(Value::as_array)
-			.into_iter()
-			.flatten()
-			.filter_map(Value::as_str)
-			.collect();
+		let body = response.text().await.unwrap_or_default();
 		match status.as_u16() {
 			401 => {
 				let _ = self.forget();
-				"VRChat says the login has ended (401): log in again in Jarvis's settings."
-					.to_owned()
+				Err(
+					"VRChat says the login has ended (401): log in again in Jarvis's settings."
+						.to_owned(),
+				)
 			}
-			429 => format!(
+			429 => Err(format!(
 				"VRChat is limiting requests (429): wait{} before asking again, and don't repeat calls.",
 				retry.map_or(String::new(), |seconds| format!(" {seconds} s"))
-			),
+			)),
 			_ => {
-				let reply = format!("VRChat answered {status}: {}", reply_text(&text, &fields));
 				if get && status.is_success() {
 					self.gate
 						.lock()
 						.unwrap_or_else(|poisoned| poisoned.into_inner())
 						.replies
-						.insert(key, (Instant::now(), reply.clone()));
+						.insert(key, (Instant::now(), status, body.clone()));
 				}
-				reply
+				Ok(Fetched {
+					status,
+					body,
+					age: None,
+				})
 			}
 		}
+	}
+}
+
+/// A reply as the model gets it: the status and slimmed JSON (`reply_text`, with
+/// the call's `fields`), noting when it is one already fetched.
+fn worded(fetched: &Fetched, arguments: &Map<String, Value>) -> String {
+	let fields: Vec<&str> = arguments
+		.get("fields")
+		.and_then(Value::as_array)
+		.into_iter()
+		.flatten()
+		.filter_map(Value::as_str)
+		.collect();
+	let reply = format!(
+		"VRChat answered {}: {}",
+		fetched.status,
+		reply_text(&fetched.body, &fields)
+	);
+	match fetched.age {
+		Some(age) => format!(
+			"{reply} (the same reply as {age} s ago: VRChat asks apps not to repeat requests)"
+		),
+		None => reply,
 	}
 }
 
@@ -999,8 +1059,7 @@ pub(crate) fn tools() -> Vec<ToolDefinition> {
 
 /// Whether `name` is one of the VRChat tools.
 pub(crate) fn is_tool(name: &str) -> bool {
-	[SEARCH_TOOL, DESCRIBE_TOOL, CALL_TOOL, FRIEND_TOOL].contains(&name)
-		|| social::TOOLS.contains(&name)
+	tools().iter().any(|tool| tool.name.as_str() == name)
 }
 
 /// Runs one of the VRChat tools.

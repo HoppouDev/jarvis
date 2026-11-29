@@ -212,6 +212,16 @@ pub(crate) fn friend_id(path: &Path, name: &str) -> Option<String> {
 	)
 }
 
+/// Whether `id` is on VRCX's friend list.
+pub(crate) fn is_friend(path: &Path, id: &str) -> bool {
+	read_one(
+		path,
+		"SELECT user_id FROM friends WHERE user_id = ?1 LIMIT 1",
+		[id],
+	)
+	.is_some()
+}
+
 /// The id of a world the user visited, by name (case-insensitive).
 pub(crate) fn world_id(path: &Path, name: &str) -> Option<String> {
 	read_one(
