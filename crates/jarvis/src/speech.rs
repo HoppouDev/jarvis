@@ -1,6 +1,7 @@
 //! A named final-answer call commits speech; ordinary tool prefaces never do.
 
-use crate::{Progress, plain};
+use crate::Progress;
+use crate::ask::plain;
 use anyhow::{Context, ensure};
 use rig_core::completion::{ToolDefinition, message::ToolName};
 use rig_core::streaming::{Part, PartKind, StreamEvent};

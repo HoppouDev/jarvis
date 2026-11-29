@@ -1,0 +1,164 @@
+//! `osc_query`, `osc_send` and `set_height`: VRChat over the host's OSC connection.
+
+use std::time::Duration;
+
+use rig_core::completion::ToolDefinition;
+use rig_core::completion::message::ToolName;
+use serde_json::{Map, Value};
+
+use crate::size::clamped_height;
+use crate::{Osc, OscValue};
+
+pub(super) const OSC_QUERY_TOOL: &str = "osc_query";
+pub(super) const OSC_SEND_TOOL: &str = "osc_send";
+pub(super) const SET_HEIGHT_TOOL: &str = "set_height";
+
+pub(super) fn osc_tools() -> [ToolDefinition; 3] {
+	let name = |name| ToolName::new(name).expect("non-empty tool name");
+	[
+		ToolDefinition::new(
+			name(OSC_QUERY_TOOL),
+			"Read values from VRChat over OSCQuery as `path type = value` lines, such as \
+			 the user's avatar parameters (path /avatar/parameters). Use it to learn a \
+			 parameter's exact name, type and current value before changing it.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {"path": {"type": "string", "description": "OSCQuery path, such as /avatar/parameters"}},
+				"required": ["path"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(OSC_SEND_TOOL),
+			"Send one OSC message to VRChat, such as setting an avatar parameter at \
+			 /avatar/parameters/<Name>. The value is converted to the parameter's declared \
+			 type. The result reports the value VRChat holds afterwards, so there is no need \
+			 to check again. Only change what the user asked for. An accepted value does not \
+			 prove the avatar visibly changed, so say which parameter you set, never that the \
+			 effect happened.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {
+					"address": {"type": "string", "description": "OSC address starting with /"},
+					"value": {"type": ["boolean", "number", "string"]}
+				},
+				"required": ["address", "value"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(SET_HEIGHT_TOOL),
+			"Set the user's avatar eye height in metres, within the world's limits.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {"height": {"type": "number", "description": "Eye height in metres"}},
+				"required": ["height"],
+				"additionalProperties": false
+			}),
+		),
+	]
+}
+
+/// `osc_query`: the node at `path` (avatar parameters by default), without VRCFury
+/// internals.
+pub(super) async fn query(osc: &dyn Osc, path: Option<&str>) -> String {
+	osc.query(path.unwrap_or("/avatar/parameters"))
+		.await
+		.map(|listing| {
+			// Internals stay out of sight, so vague requests never reach them.
+			let lines: Vec<_> = listing
+				.lines()
+				.filter(|line| !vrcfury_internal(line.split(' ').next().unwrap_or(line)))
+				.collect();
+			lines.join("\n")
+		})
+		.unwrap_or_else(|error| format!("Could not read: {error}"))
+}
+
+/// `osc_send`: one value, then what VRChat reports holding.
+pub(super) async fn send(osc: &dyn Osc, arguments: &Map<String, Value>) -> String {
+	let value = match arguments.get("value") {
+		Some(Value::Bool(b)) => OscValue::Bool(*b),
+		Some(Value::Number(n)) => match n.as_i64() {
+			Some(i) => OscValue::Int(i32::try_from(i).unwrap_or(i32::MAX)),
+			None => OscValue::Float(n.as_f64().unwrap_or_default() as f32),
+		},
+		Some(Value::String(s)) => OscValue::Text(s.clone()),
+		_ => return "Missing or unsupported value.".to_owned(),
+	};
+	let Some(address) = arguments.get("address").and_then(Value::as_str) else {
+		return "Missing address.".to_owned();
+	};
+	if vrcfury_internal(address) {
+		return "Could not send: that is a VRCFury internal parameter and must not be changed."
+			.to_owned();
+	}
+	tracing::info!(address, ?value, "Jarvis is sending OSC");
+	match osc.send(address, value).await {
+		Ok(()) => {
+			// VRChat updates OSCQuery a moment later; reporting the new value saves
+			// the model a check that could still show the old one.
+			tokio::time::sleep(Duration::from_millis(800)).await;
+			match osc.query(address).await {
+				Ok(now) => format!("Sent. VRChat now reports: {now}"),
+				Err(_) => format!("Sent to {address}."),
+			}
+		}
+		Err(error) => format!("Could not send: {error}"),
+	}
+}
+
+/// `set_height`: the avatar's eye height, within the world's limits.
+pub(super) async fn set_height(osc: &dyn Osc, arguments: &Map<String, Value>) -> String {
+	let Some(height) = arguments.get("height").and_then(Value::as_f64) else {
+		return "Missing height.".to_owned();
+	};
+	let listing = match osc.query("/avatar").await {
+		Ok(listing) => listing,
+		Err(error) => return format!("Could not read: {error}"),
+	};
+	match clamped_height(&listing, |_| height as f32) {
+		Ok(target) => match osc.send("/avatar/eyeheight", OscValue::Float(target)).await {
+			Ok(()) => format!("Set the eye height to {target:.2} m."),
+			Err(error) => format!("Could not send: {error}"),
+		},
+		Err(why) => why,
+	}
+}
+
+/// VRCFury's own bookkeeping, not avatar features: tracking control (`VF<n>_TC_…`)
+/// and version markers (`VF_…`, or `VF<n>_` with no name). Changing tracking control
+/// can switch off head, hand or foot tracking. Features such as
+/// `VF107_Accessories/Pentagram/Enabled` stay usable.
+fn vrcfury_internal(address: &str) -> bool {
+	let name = address
+		.strip_prefix("/avatar/parameters/")
+		.unwrap_or(address);
+	let Some(rest) = name.strip_prefix("VF") else {
+		return false;
+	};
+	let digits = rest.chars().take_while(char::is_ascii_digit).count();
+	let after = &rest[digits..];
+	after.starts_with("_TC_") || after == "_" || (digits == 0 && after.starts_with('_'))
+}
+
+#[test]
+fn only_vrcfury_internals_are_off_limits() {
+	for internal in [
+		"/avatar/parameters/VF14_TC_current_trackingHead",
+		"/avatar/parameters/VF14_TC_VRC_Avatar_Descriptor_trackingHip",
+		"/avatar/parameters/VF_1.1336.0",
+		"/avatar/parameters/VF_N",
+		"/avatar/parameters/VF114_",
+	] {
+		assert!(vrcfury_internal(internal), "{internal}");
+	}
+	for feature in [
+		"/avatar/parameters/VF107_Accessories/Pentagram/Enabled",
+		"/avatar/parameters/Coat",
+		"/avatar/parameters/Go/Float",
+		"/avatar/parameters/VFX",
+	] {
+		assert!(!vrcfury_internal(feature), "{feature}");
+	}
+}

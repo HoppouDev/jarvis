@@ -3,6 +3,22 @@
 Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
 (Chat Completions wire, `reqwest` + `rustls`).
 
+Modules (`lib.rs` holds `Osc`, `OscValue` and the re-exports):
+
+- `worker.rs`: `Jarvis`, its thread and jobs; `ask.rs`: one question's model
+  rounds, `PREAMBLE`, `plain`, and the fake chat server tests use.
+- `settings.rs`: `Settings`, saving it and the key; `models.rs`: `/models`,
+  `balance`, `supported_reasoning`.
+- `wake.rs`: `question`, `correct_command`; `size.rs`: inflate/deflate and
+  eye-height limits.
+- `activity.rs`: `Progress`, `Action`, `History` and the action lines;
+  `memory.rs`; `speech.rs`: `final_answer` and its sentences.
+- `tools/`: `offered` (the tools a question gets) and `run` in `mod.rs`, then
+  one module per tool family: `time`, `fetch`, `osc`, `screenshot/` (with
+  its desktop and SteamVR sources), `vrchat`, `vrcx`.
+
+Behaviour:
+
 - `question(text)` returns the question, without the wake word, when a
   finished sentence starts with "Jarvis" or "Hey Jarvis" (ASCII
   case-insensitive, punctuation around the words ignored, not "Jarvisfoo" or
@@ -81,13 +97,15 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   `view_vr`; the `Settings` field was `vr_view`). While
   `jarvis_vr_capture::vr_active()` (the layer touched `vr.alive` in the last
   5 s) it asks the layer for the left eye
-  (`request`, 3 s, `into_rgba`); otherwise `desktop.rs` reads VRChat's window
+  (`request`, 3 s, `into_rgba`); otherwise `tools/screenshot/desktop.rs`
+  reads VRChat's window
   over X11 (x11rb, no libxcb): the largest viewable `_NET_CLIENT_LIST` window
   whose `WM_CLASS` is `steam_app_438100`, `GetImage` in Z format, accepted only
   as 32-bit little-endian BGRX. Proton runs VRChat under XWayland on Wayland.
   Not checked live: XWayland may hand a fullscreen Vulkan window's frames
   straight to the compositor, leaving the X pixmap black or stale. On Windows
-  `desktop_windows.rs` (same `desktop` module name, windows-sys) finds the
+  `desktop_windows.rs` (beside it, same `desktop` module name, windows-sys)
+  finds the
   window titled `VRChat` and draws its client area with `PrintWindow`
   (`PW_CLIENTONLY | PW_RENDERFULLCONTENT`, so DirectX content isn't black;
   exclusive fullscreen may still be). In VR on Windows the layer only sees
@@ -112,7 +130,7 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   each model reply after 60 s, but a model that keeps calling tools keeps the
   question going. `osc_send` waits 800 ms and
   reports the value VRChat then holds, because an immediate re-check can still
-  show the old value and led the model to loop. `fetch.rs` is a trust boundary:
+  show the old value and led the model to loop. `tools/fetch.rs` is a trust boundary:
   http(s) only, every address the host resolves to must be public (no loopback,
   private, link-local or CGNAT, IPv4 inside IPv6 included), redirects are
   followed manually and rechecked, 10 s timeout, 2 MiB read, text trimmed to
@@ -172,7 +190,8 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   base64 strings there (`base64_image`); entries saved as plain summary lines
   before details were kept still load (`SavedAction`). An unreadable file only
   loses the actions.
-- `steamvr.rs`: between the OpenXR layer and the desktop window, the
+- `tools/screenshot/steamvr.rs`: between the OpenXR layer and the desktop
+  window, the
   screenshot asks SteamVR's compositor for a stereo screenshot
   (`IVRScreenshots::TakeStereoScreenshot` into a temp folder, then its
   preview PNG, read once it decodes, 3 s at most), but only while SteamVR's
@@ -183,7 +202,7 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   background while SteamVR runs; the tester does too). Without one it falls
   through. `openvr_sys` is pinned to poibox's 2.1.4 so both share one OpenVR.
   Not tested against a live SteamVR.
-- `vrchat.rs` (`Settings::vrchat_api`): VRChat's web API as three tools,
+- `tools/vrchat.rs` (`Settings::vrchat_api`): VRChat's web API tools,
   offered once a session exists. `vrchat_api_search` scores the operations of
   the bundled spec (`assets/vrchat-openapi-3.0.json`, v1.23.0, MIT, license
   beside it; the version the `vrchatapi` crate is generated from) by query
@@ -219,7 +238,7 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   verify calls are the crate's. The User-Agent is `poibox-jarvis/<version>
   <vrchat_contact>`; with no contact everything refuses. Tests use a fake
   server (`fake_vrchat`) and a temp session file.
-- `vrcx.rs` (`Settings::vrcx`, off): `vrcx_query` runs one SQLite SELECT on
+- `tools/vrcx.rs` (`Settings::vrcx`, off): `vrcx_query` runs one SQLite SELECT on
   VRCX's database (`<config dir>/VRCX/VRCX.sqlite3`, Linux and Windows),
   offered when it exists, so friend and history questions cost VRChat no
   requests. It opens read-only with a 2 s busy wait (VRCX writes while it

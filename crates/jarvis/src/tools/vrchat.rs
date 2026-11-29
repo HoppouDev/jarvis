@@ -26,7 +26,7 @@ pub(crate) const FRIEND_TOOL: &str = "friend_request";
 const BASE_URL: &str = "https://api.vrchat.cloud/api/1";
 /// VRChat's API spec v1.23.0 (MIT, github.com/vrchatapi/specification), the
 /// version the `vrchatapi` crate is generated from.
-const SPEC: &str = include_str!("../assets/vrchat-openapi-3.0.json");
+const SPEC: &str = include_str!("../../assets/vrchat-openapi-3.0.json");
 /// Most of a reply sent to the model; the rest is cut.
 const REPLY_CHARS: usize = 8000;
 

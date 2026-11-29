@@ -263,7 +263,8 @@ fn remembers_between_runs_and_summarizes_old_exchanges() {
 	let mut resumed = Memory::new(Some(dir.clone()));
 	resumed.load().unwrap();
 	assert_eq!(resumed.messages(), memory.messages());
-	let (url, server) = crate::fake_chat_server(vec![crate::answer("The user is Hoppou.")]);
+	let (url, server) =
+		crate::ask::fake_chat_server(vec![crate::ask::answer("The user is Hoppou.")]);
 	let settings = Settings {
 		base_url: url,
 		model: "local".into(),

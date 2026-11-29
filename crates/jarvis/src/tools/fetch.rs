@@ -5,6 +5,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use rig_core::completion::ToolDefinition;
+use rig_core::completion::message::ToolName;
 
 /// Text handed back to the model; a page is only context for a short spoken answer.
 const MAX_TEXT: usize = 6000;
@@ -204,4 +206,20 @@ fn reads_a_public_page() {
 		.unwrap();
 	let text = runtime.block_on(page_text("https://example.com/")).unwrap();
 	assert!(text.contains("Example Domain"), "{text}");
+}
+
+pub(crate) const FETCH_TOOL: &str = "fetch_page";
+
+pub(super) fn fetch_tool() -> ToolDefinition {
+	ToolDefinition::new(
+		ToolName::new(FETCH_TOOL).expect("non-empty tool name"),
+		"Read the text of a public web page when a question needs its contents. \
+		 Only http(s) pages on the public internet; text is trimmed.",
+		serde_json::json!({
+			"type": "object",
+			"properties": {"url": {"type": "string", "description": "Full http(s) URL"}},
+			"required": ["url"],
+			"additionalProperties": false
+		}),
+	)
 }

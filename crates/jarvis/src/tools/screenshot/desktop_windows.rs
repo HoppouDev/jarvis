@@ -39,7 +39,7 @@ pub fn capture() -> Result<image::RgbaImage, String> {
 		return Err("VRChat's window is empty.".to_owned());
 	}
 	let bgra = unsafe { print(window, width, height) }?;
-	image::RgbaImage::from_raw(width as u32, height as u32, crate::bgrx_to_rgba(&bgra))
+	image::RgbaImage::from_raw(width as u32, height as u32, super::bgrx_to_rgba(&bgra))
 		.ok_or_else(|| "VRChat's window image was cut short.".to_owned())
 }
 

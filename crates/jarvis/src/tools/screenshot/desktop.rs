@@ -108,7 +108,7 @@ pub fn capture() -> Result<image::RgbaImage, String> {
 	image::RgbaImage::from_raw(
 		u32::from(width),
 		u32::from(height),
-		crate::bgrx_to_rgba(&image.data),
+		super::bgrx_to_rgba(&image.data),
 	)
 	.ok_or_else(|| "VRChat's window image was cut short.".to_owned())
 }
