@@ -140,6 +140,15 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   as before; rig rebuilds the chunks into the `chat.completion` document. The
   fake test server answers `"stream": true` requests with SSE chunks
   (`sse_chunks`, text in two pieces).
+- The model is offered `final_answer` with a `sentences` array. Complete JSON
+  string elements emit `Progress::Sentence` before later arguments arrive;
+  incomplete strings and ordinary tool prefaces never commit speech. This call
+  ends the question and takes precedence over any other calls in that response,
+  so no actions run after a final-answer commitment. Plain-text replies remain
+  supported through the normal final callback. Streaming and final arguments
+  must have the same committed prefix; callbacks never repeat sentences.
+  A gated fake SSE server waits for the first sentence callback before sending
+  the next one, proving hosts can synthesize before model completion.
 - `ask_with_activity` (`ask` passes a no-op) sends `Progress` on the worker
   thread: `Progress::Text` with the answer so far after each streamed piece
   (through `plain`), and an empty one when a round's text turns into tool

@@ -19,6 +19,7 @@ mod steamvr;
 pub mod vrchat;
 pub mod vrcx;
 use futures_util::StreamExt as _;
+mod speech;
 use rig_core::completion::message::{AssistantContent, ToolCall, ToolName, ToolResultContent};
 use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::providers::openai::{OpenAI, OpenAIConfig};
@@ -64,7 +65,8 @@ const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech
 	never quote search results, unless the user explicitly asks where it came from. \
 	Be extremely brief: answer in one short sentence, ideally under 15 words, never more \
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
-	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs.";
+	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs. \
+	Deliver the final answer through final_answer, one short sentence per array item.";
 
 /// Where to reach the model; snapshot by each question. [`Settings::load`] and
 /// [`Settings::save`] keep it in `<config dir>/poibox/jarvis.toml`, without the key.
@@ -384,6 +386,8 @@ pub enum Progress {
 	/// The answer so far as it streams in, as plain as the final one. Empty when
 	/// what streamed turned into tool calls instead, so a host clears it.
 	Text(String),
+	/// A committed final-answer sentence, ready for speech before later ones arrive.
+	Sentence(String),
 	/// What one model request cost, in credits (US dollars on OpenRouter), as the
 	/// API reported it; APIs that don't report costs send none.
 	Cost(f64),
@@ -1363,6 +1367,7 @@ async fn ask(
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(time_tool());
+		request = request.tool(speech::tool());
 		if settings.screenshot && cfg!(any(target_os = "linux", windows)) {
 			request = request.tool(screenshot_tool());
 		}
@@ -1430,9 +1435,16 @@ async fn ask(
 		// gives the same response a plain call would.
 		let mut stream = model.stream(request)?;
 		let mut streamed = String::new();
+		let mut speech = speech::Speech::default();
 		let read = async {
 			while let Some(item) = stream.next().await {
-				if let Item::Event(StreamEvent::Text { text, .. }) = item? {
+				let item = item?;
+				if let Item::Event(event) = &item {
+					speech.event(event, activity);
+				}
+				if let Item::Event(StreamEvent::Text { text, .. }) = item
+					&& !speech.started()
+				{
 					streamed.push_str(&text);
 					activity(Progress::Text(plain(&streamed)));
 				}
@@ -1457,6 +1469,12 @@ async fn ask(
 				_ => None,
 			})
 			.collect();
+		if let Some(answer) = calls
+			.iter()
+			.find(|call| call.function.name.as_str() == speech::TOOL)
+		{
+			return speech.finish(&answer.function.arguments, activity);
+		}
 		if !calls.is_empty() && !streamed.is_empty() {
 			// What streamed was a preface to tool calls, not the answer.
 			activity(Progress::Text(String::new()));
@@ -2167,6 +2185,111 @@ fn offers_web_search_and_cache_marker_only_to_openrouter() {
 		// Anthropic through OpenRouter caches only when asked.
 		assert_eq!(body.get("cache_control").is_some(), openrouter, "{body}");
 	}
+}
+
+#[test]
+fn speaks_first_sentence_before_the_server_sends_the_next_one() {
+	use std::io::{BufRead, Read, Write};
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let url = format!("http://{}/v1", listener.local_addr().unwrap());
+	let (sent, received) = mpsc::channel();
+	let server = std::thread::spawn(move || {
+		let (socket, _) = listener.accept().unwrap();
+		let mut socket = std::io::BufReader::new(socket);
+		let mut length = 0;
+		loop {
+			let mut line = String::new();
+			socket.read_line(&mut line).unwrap();
+			if line == "\r\n" {
+				break;
+			}
+			if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+				length = value.trim().parse().unwrap();
+			}
+		}
+		let mut body = vec![0; length];
+		socket.read_exact(&mut body).unwrap();
+		let chunk = |delta, finish| {
+			format!(
+				"data: {}\n\n",
+				serde_json::json!({"id":"test","object":"chat.completion.chunk","created":0,"model":"test","choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+			)
+		};
+		let first = chunk(
+			serde_json::json!({"role":"assistant","tool_calls":[{"index":0,"id":"answer","type":"function","function":{"name":speech::TOOL,"arguments":r#"{"sentences":["First.","#}}]}),
+			None::<&str>,
+		);
+		write!(
+			socket.get_mut(),
+			"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{first}"
+		)
+		.unwrap();
+		socket.get_mut().flush().unwrap();
+		assert_eq!(
+			received.recv_timeout(Duration::from_secs(5)).unwrap(),
+			"First."
+		);
+		let rest = chunk(
+			serde_json::json!({"tool_calls":[{"index":0,"function":{"arguments":r#""Second."]}"#}}]}),
+			None,
+		);
+		let done = chunk(serde_json::json!({}), Some("tool_calls"));
+		write!(socket.get_mut(), "{rest}{done}data: [DONE]\n\n").unwrap();
+	});
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let spoken = std::cell::RefCell::new(Vec::new());
+	let answer = runtime()
+		.unwrap()
+		.block_on(ask(&settings, None, &[], "Question", None, &|event| {
+			if let Progress::Sentence(text) = event {
+				let _ = sent.send(text.clone());
+				spoken.borrow_mut().push(text);
+			}
+		}))
+		.unwrap();
+	server.join().unwrap();
+	assert_eq!(answer, "First. Second.");
+	assert_eq!(spoken.into_inner(), ["First.", "Second."]);
+}
+
+#[test]
+fn final_answer_streams_committed_sentences_and_never_speaks_tool_prefaces() {
+	let preface = serde_json::json!({"role":"assistant", "content":"Let me check.", "tool_calls":[{"id":"time", "type":"function", "function":{"name":TIME_TOOL, "arguments":"{}"}}]});
+	let mut final_answer = serde_json::json!({"role":"assistant", "content":"Discard this preface.", "tool_calls":[{"id":"answer", "type":"function", "function":{"name":speech::TOOL,"arguments":r#"{"sentences":["First answer.","Another sentence."]}"#}}]});
+	final_answer["tool_calls"].as_array_mut().unwrap().push(serde_json::json!({"id":"ignored-after-answer","type":"function","function":{"name":TIME_TOOL,"arguments":"{}"}}));
+	let (url, server) = fake_chat_server(vec![preface, final_answer]);
+	let settings = Settings {
+		base_url: url,
+		model: "local".into(),
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let progress = std::cell::RefCell::new(Vec::new());
+	let answer = runtime()
+		.unwrap()
+		.block_on(ask(&settings, None, &[], "Question", None, &|event| {
+			progress.borrow_mut().push(event)
+		}))
+		.unwrap();
+	assert_eq!(answer, "First answer. Another sentence.");
+	server.join().unwrap();
+	let spoken: Vec<_> = progress
+		.into_inner()
+		.into_iter()
+		.filter_map(|p| {
+			if let Progress::Sentence(text) = p {
+				Some(text)
+			} else {
+				None
+			}
+		})
+		.collect();
+	assert_eq!(spoken, ["First answer.", "Another sentence."]);
 }
 
 #[test]

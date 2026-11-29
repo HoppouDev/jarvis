@@ -145,6 +145,16 @@ impl Asker {
 	/// settings. `on_answer` also gets the answer, on Jarvis's thread, for the host
 	/// to speak or show.
 	pub fn ask(&self, question: &str, on_answer: Box<dyn FnOnce(Result<String, String>) + Send>) {
+		self.ask_with_speech(question, Box::new(|_| {}), on_answer);
+	}
+
+	/// Reports committed sentences as they arrive; provisional tool prefaces stay silent.
+	pub fn ask_with_speech(
+		&self,
+		question: &str,
+		on_sentence: Box<dyn Fn(&str) + Send>,
+		on_answer: Box<dyn FnOnce(Result<String, String>) + Send>,
+	) {
 		let chat = self.chat.load(Ordering::Relaxed);
 		let _ = self.spoken.send((chat, question.to_owned()));
 		let (actions, replies) = (self.actions.clone(), self.replies.clone());
@@ -153,6 +163,9 @@ impl Asker {
 			self.settings(),
 			question,
 			Box::new(move |progress| {
+				if let Progress::Sentence(text) = &progress {
+					on_sentence(text);
+				}
 				let _ = actions.send((chat, progress));
 				repaint.request_repaint();
 			}),
@@ -1041,6 +1054,7 @@ impl JarvisPanel {
 				_ if chat != self.chat_id => {}
 				Progress::Action(action) => self.chat.push(tool_entry(action)),
 				Progress::Text(text) => self.streaming = text,
+				Progress::Sentence(_) => {}
 			}
 		}
 		if let Ok(balance) = self.balance_rx.try_recv() {
