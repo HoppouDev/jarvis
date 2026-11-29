@@ -1434,6 +1434,8 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 		"get_height" | "set_height" | "resize" => Lucide::MoveVertical,
 		name if name.starts_with("osc_") => Lucide::Radio,
 		name if name.starts_with("vrchat_") => Lucide::Users,
+		"friend_request" | "invite" | "request_invite" | "join" | "create_instance"
+		| "notifications" | "respond" | "change_avatar" | "boop" => Lucide::Users,
 		"vrcx_query" => Lucide::Database,
 		_ => Lucide::Wrench,
 	};

@@ -43,13 +43,7 @@ pub(crate) async fn run(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Setti
 	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
 	match (call.function.name.as_str(), osc) {
 		(time::TIME_TOOL, _) => time::time_report(chrono::Utc::now(), text("utc_offset")),
-		(
-			name @ (vrchat::SEARCH_TOOL
-			| vrchat::DESCRIBE_TOOL
-			| vrchat::CALL_TOOL
-			| vrchat::FRIEND_TOOL),
-			_,
-		) => vrchat::run(name, arguments, settings).await,
+		(name, _) if vrchat::is_tool(name) => vrchat::run(name, arguments, settings).await,
 		(vrcx::QUERY_TOOL, _) => {
 			let sql = text("sql").unwrap_or_default().to_owned();
 			// SQLite blocks; it runs off the async thread.

@@ -243,6 +243,18 @@ Behaviour:
   verify calls are the crate's. The User-Agent is `poibox-jarvis/<version>
   <vrchat_contact>`; with no contact everything refuses. Tests use a fake
   server (`fake_vrchat`) and a temp session file.
+- `tools/vrchat/social.rs`: tools that act for the user, offered with the
+  VRChat API tools: `invite`, `request_invite`, `join`, `create_instance`
+  (friends+ unless asked, `us` region), `notifications`, `respond`,
+  `change_avatar`, `boop`, and `friend_request`. Each looks names up itself
+  (`resolve_friend`, `resolve_user`, `resolve_world`, `current_location`)
+  so the model never handles ids. With `Settings::vrcx` on, VRCX's friend
+  list, visits and avatar cache answer first and cost no requests; otherwise
+  online friends (`getFriends`), favourites then `searchWorlds`, and
+  `getCurrentUser`'s `presence`. Invites, joins and boops only go to online
+  friends, as misheard names would otherwise reach strangers. All requests go
+  through `Account::call`, so the burst limit caps how many actions a minute
+  can take (`create_instance` can use all five).
 - `tools/vrcx.rs` (`Settings::vrcx`, off): `vrcx_query` runs one SQLite SELECT on
   VRCX's database (`<config dir>/VRCX/VRCX.sqlite3`, Linux and Windows),
   offered when it exists, so friend and history questions cost VRChat no

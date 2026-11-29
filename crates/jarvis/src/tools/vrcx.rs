@@ -203,6 +203,50 @@ fn newest_prefix(connection: &Connection) -> rusqlite::Result<String> {
 		.ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
+/// A friend's user id from VRCX's friend list, by display name (case-insensitive).
+pub(crate) fn friend_id(path: &Path, name: &str) -> Option<String> {
+	read_one(
+		path,
+		"SELECT user_id FROM friends WHERE display_name = ?1 COLLATE NOCASE LIMIT 1",
+		[name],
+	)
+}
+
+/// The id of a world the user visited, by name (case-insensitive).
+pub(crate) fn world_id(path: &Path, name: &str) -> Option<String> {
+	read_one(
+		path,
+		"SELECT world_id FROM visits WHERE world_name = ?1 COLLATE NOCASE \
+		 ORDER BY created_at DESC LIMIT 1",
+		[name],
+	)
+}
+
+/// An avatar's id from VRCX's avatar cache, by name (case-insensitive).
+pub(crate) fn avatar_id(path: &Path, name: &str) -> Option<String> {
+	read_one(
+		path,
+		"SELECT id FROM avatars WHERE name = ?1 COLLATE NOCASE LIMIT 1",
+		[name],
+	)
+}
+
+/// Where VRCX last saw the user (`wrld_…:…`).
+// shortcut: stale when VRCX ran without VRChat since; ask VRChat if invites go astray.
+pub(crate) fn last_location(path: &Path) -> Option<String> {
+	read_one(
+		path,
+		"SELECT location FROM visits WHERE location LIKE 'wrld\\_%' ESCAPE '\\' \
+		 ORDER BY created_at DESC LIMIT 1",
+		[],
+	)
+}
+
+fn read_one(path: &Path, sql: &str, params: impl rusqlite::Params) -> Option<String> {
+	let connection = open(path).ok()?;
+	connection.query_row(sql, params, |row| row.get(0)).ok()
+}
+
 /// `sql`'s rows as `|`-separated lines under a header, at most [`MOST_ROWS`] and
 /// [`MOST_CHARS`], saying how many there were when cut.
 fn rows(connection: &Connection, sql: &str) -> rusqlite::Result<String> {
@@ -241,7 +285,7 @@ fn rows(connection: &Connection, sql: &str) -> rusqlite::Result<String> {
 
 /// A small database shaped like VRCX's: two accounts, the second more recent.
 #[cfg(test)]
-fn fixture(name: &str) -> PathBuf {
+pub(crate) fn fixture(name: &str) -> PathBuf {
 	let path =
 		std::env::temp_dir().join(format!("jarvis-vrcx-{name}-{}.sqlite3", std::process::id()));
 	let _ = std::fs::remove_file(&path);
@@ -319,5 +363,28 @@ fn only_reads_and_never_secrets() {
 		)
 		.unwrap();
 	assert_eq!(count, 1);
+	let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn looks_up_friends_worlds_and_the_last_location() {
+	let path = fixture("lookups");
+	Connection::open(&path)
+		.unwrap()
+		.execute_batch(
+			"CREATE TABLE gamelog_location (id INTEGER, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT);
+			 INSERT INTO gamelog_location (created_at, location, world_id, world_name) VALUES
+			 ('2026-11-01', 'wrld_cat:1~hidden(usr_me)', 'wrld_cat', 'The Black Cat'),
+			 ('2026-11-02', 'wrld_home:2', 'wrld_home', 'Home'),
+			 ('2026-11-03', 'traveling', '', '');",
+		)
+		.unwrap();
+	assert_eq!(friend_id(&path, "FelonyArsonist").as_deref(), Some("usr_f"));
+	assert_eq!(friend_id(&path, "someone old"), None, "older account");
+	assert_eq!(
+		world_id(&path, "the black cat").as_deref(),
+		Some("wrld_cat")
+	);
+	assert_eq!(last_location(&path).as_deref(), Some("wrld_home:2"));
 	let _ = std::fs::remove_file(path);
 }

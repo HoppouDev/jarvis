@@ -18,6 +18,8 @@ use vrchatapi::models::{TwoFactorAuthCode, TwoFactorEmailCode};
 
 use crate::Settings;
 
+mod social;
+
 pub(crate) const SEARCH_TOOL: &str = "vrchat_api_search";
 pub(crate) const DESCRIBE_TOOL: &str = "vrchat_api_describe";
 pub(crate) const CALL_TOOL: &str = "vrchat_api_call";
@@ -26,7 +28,7 @@ pub(crate) const FRIEND_TOOL: &str = "friend_request";
 const BASE_URL: &str = "https://api.vrchat.cloud/api/1";
 /// VRChat's API spec v1.23.0 (MIT, github.com/vrchatapi/specification), the
 /// version the `vrchatapi` crate is generated from.
-const SPEC: &str = include_str!("../../assets/vrchat-openapi-3.0.json");
+const SPEC: &str = include_str!("../../../assets/vrchat-openapi-3.0.json");
 /// Most of a reply sent to the model; the rest is cut.
 const REPLY_CHARS: usize = 8000;
 
@@ -150,6 +152,8 @@ struct Account {
 	base: String,
 	session: Option<PathBuf>,
 	gate: Arc<Mutex<Gate>>,
+	/// VRCX's database, for lookups that save requests (when `Settings::vrcx` is on).
+	vrcx: Option<PathBuf>,
 }
 
 impl Default for Account {
@@ -159,6 +163,7 @@ impl Default for Account {
 			base: BASE_URL.to_owned(),
 			session: session_path(),
 			gate: GATE.get_or_init(Arc::default).clone(),
+			vrcx: crate::vrcx::database(),
 		}
 	}
 }
@@ -535,46 +540,6 @@ impl Account {
 	}
 }
 
-impl Account {
-	/// Sends a friend request to `user`, a user id (`usr_…`) or an exact display
-	/// name, which is looked up with `searchUsers` first.
-	async fn friend_request(&self, settings: &Settings, user: &str) -> String {
-		let user = user.trim();
-		let id = if user.starts_with("usr_") {
-			user.to_owned()
-		} else {
-			let search = serde_json::json!({
-				"operation_id": "searchUsers",
-				"query": {"search": user, "n": 10},
-				"fields": ["id", "displayName"]
-			});
-			let reply = self
-				.call(settings, search.as_object().expect("object"))
-				.await;
-			let Some(found) = reply.strip_prefix("VRChat answered 200 OK: ") else {
-				return reply;
-			};
-			// The first value only: a cached reply has a note after it.
-			let users = serde_json::Deserializer::from_str(found)
-				.into_iter::<Vec<Value>>()
-				.next()
-				.and_then(Result::ok)
-				.unwrap_or_default();
-			let matched = users.iter().find(|found| {
-				found["displayName"]
-					.as_str()
-					.is_some_and(|name| name.eq_ignore_ascii_case(user))
-			});
-			match matched.and_then(|found| found["id"].as_str()) {
-				Some(id) => id.to_owned(),
-				None => return format!("No VRChat user is called {user}."),
-			}
-		};
-		let send = serde_json::json!({"operation_id": "friend", "path": {"userId": id}});
-		self.call(settings, send.as_object().expect("object")).await
-	}
-}
-
 /// VRChat's required `<app>/<version> <contact>`.
 fn user_agent(contact: &str) -> String {
 	format!("poibox-jarvis/{} {contact}", env!("CARGO_PKG_VERSION"))
@@ -642,7 +607,8 @@ fn reply_text(text: &str, fields: &[&str]) -> String {
 	let Ok(value) = serde_json::from_str::<Value>(text) else {
 		return trim(text);
 	};
-	let value = slim(value, fields, 0);
+	// Depth 1 is the top: an object reply, or a top-level list's items.
+	let value = slim(value, fields, 1);
 	let Value::Array(items) = &value else {
 		return trim(&value.to_string());
 	};
@@ -687,7 +653,7 @@ fn slim(value: Value, fields: &[&str], depth: usize) -> Value {
 		Value::Array(items) => Value::Array(
 			items
 				.into_iter()
-				.map(|item| slim(item, fields, depth.max(1)))
+				.map(|item| slim(item, fields, depth))
 				.collect(),
 		),
 		other => other,
@@ -967,7 +933,7 @@ fn short(text: &str, most: usize) -> String {
 	}
 }
 
-pub(crate) fn tools() -> [ToolDefinition; 4] {
+pub(crate) fn tools() -> Vec<ToolDefinition> {
 	let object = |properties: Value, required: &[&str]| {
 		serde_json::json!({
 			"type": "object",
@@ -976,7 +942,7 @@ pub(crate) fn tools() -> [ToolDefinition; 4] {
 			"additionalProperties": false
 		})
 	};
-	[
+	let mut tools = vec![
 		ToolDefinition::new(
 			ToolName::new(SEARCH_TOOL).expect("non-empty tool name"),
 			"Find VRChat web API operations for the user's own VRChat account by keywords \
@@ -1026,7 +992,15 @@ pub(crate) fn tools() -> [ToolDefinition; 4] {
 				&["user"],
 			),
 		),
-	]
+	];
+	tools.extend(social::tools());
+	tools
+}
+
+/// Whether `name` is one of the VRChat tools.
+pub(crate) fn is_tool(name: &str) -> bool {
+	[SEARCH_TOOL, DESCRIBE_TOOL, CALL_TOOL, FRIEND_TOOL].contains(&name)
+		|| social::TOOLS.contains(&name)
 }
 
 /// Runs one of the VRChat tools.
@@ -1040,7 +1014,8 @@ pub(crate) async fn run(name: &str, arguments: &Map<String, Value>, settings: &S
 				.friend_request(settings, text("user"))
 				.await
 		}
-		_ => Account::default().call(settings, arguments).await,
+		CALL_TOOL => Account::default().call(settings, arguments).await,
+		social => Account::default().social(social, arguments, settings).await,
 	}
 }
 
@@ -1136,6 +1111,7 @@ fn test_account(name: &str) -> (Account, PathBuf) {
 			base: String::new(),
 			session: Some(session.clone()),
 			gate: Arc::default(),
+			vrcx: None,
 		},
 		session,
 	)
@@ -1249,36 +1225,6 @@ fn logging_in_again_drops_the_old_session_but_keeps_the_device() {
 	);
 	assert!(!requests[0].contains("auth=old"), "{}", requests[0]);
 	let _ = std::fs::remove_dir_all(session.parent().unwrap());
-}
-
-#[test]
-fn friend_requests_look_up_display_names() {
-	let (mut account, session) = test_account("friend");
-	std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-	std::fs::write(&session, "auth=abc").unwrap();
-	let (url, server) = fake_vrchat(vec![
-		(
-			200,
-			"",
-			serde_json::json!([
-				{"id": "usr_2", "displayName": "Bobby"},
-				{"id": "usr_1", "displayName": "Bob"}
-			]),
-		),
-		(200, "", serde_json::json!({"type": "friendRequest"})),
-	]);
-	account.base = url;
-	let settings = settings();
-	let runtime = crate::runtime().unwrap();
-	let reply = runtime.block_on(account.friend_request(&settings, "bob"));
-	assert!(reply.starts_with("VRChat answered 200 OK"), "{reply}");
-	let requests = server.join().unwrap();
-	assert!(requests[0].starts_with("GET /users?"), "{}", requests[0]);
-	assert!(
-		requests[1].starts_with("POST /user/usr_1/friendRequest "),
-		"{}",
-		requests[1]
-	);
 }
 
 #[test]
