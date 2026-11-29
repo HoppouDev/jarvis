@@ -15,7 +15,7 @@ struct Skill {
 	instructions: &'static str,
 }
 
-const SKILLS: [Skill; 6] = [
+const SKILLS: [Skill; 7] = [
 	Skill {
 		name: "resize_avatar",
 		description: "the user says \"inflate\" or \"deflate\" (or a mishearing such as \
@@ -23,6 +23,13 @@ const SKILLS: [Skill; 6] = [
 		              or smaller",
 		tools: &["get_height", "set_height"],
 		instructions: include_str!("../../assets/skills/resize_avatar.md"),
+	},
+	Skill {
+		name: "game_actions",
+		description: "the user asks to jump, mute or unmute, walk, turn or open the \
+		              quick menu in the game",
+		tools: &["press", "osc_query"],
+		instructions: include_str!("../../assets/skills/game_actions.md"),
 	},
 	Skill {
 		name: "host_hangout",
@@ -135,7 +142,7 @@ fn offers_skills_only_with_their_tools() {
 	for skill in &SKILLS {
 		for needed in skill.tools {
 			let known = vrchat.iter().any(|def| def.name.as_str() == *needed)
-				|| ["get_height", "set_height"].contains(needed);
+				|| ["get_height", "set_height", "press", "osc_query"].contains(needed);
 			assert!(known, "{} needs unknown tool {needed}", skill.name);
 		}
 	}

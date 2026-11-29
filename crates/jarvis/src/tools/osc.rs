@@ -1,4 +1,4 @@
-//! `osc_query`, `osc_send`, `get_height` and `set_height`: VRChat over the host's OSC connection.
+//! `osc_query`, `osc_send`, `get_height`, `set_height` and `press`: VRChat over the host's OSC connection.
 
 use std::time::Duration;
 
@@ -12,8 +12,29 @@ pub(super) const OSC_QUERY_TOOL: &str = "osc_query";
 pub(super) const OSC_SEND_TOOL: &str = "osc_send";
 pub(super) const SET_HEIGHT_TOOL: &str = "set_height";
 pub(super) const GET_HEIGHT_TOOL: &str = "get_height";
+pub(super) const PRESS_TOOL: &str = "press";
 
-pub(super) fn osc_tools() -> [ToolDefinition; 4] {
+/// VRChat's OSC input buttons Jarvis may press (`/input/<name>`, 1 to press, 0 to
+/// release). Not the panic button (Safe Mode) or the hand actions.
+const BUTTONS: [&str; 12] = [
+	"Jump",
+	"Voice",
+	"Run",
+	"MoveForward",
+	"MoveBackward",
+	"MoveLeft",
+	"MoveRight",
+	"LookLeft",
+	"LookRight",
+	"ComfortLeft",
+	"ComfortRight",
+	"QuickMenuToggleLeft",
+];
+
+/// The longest hold, within the tool's 20 s timeout.
+const MOST_SECONDS: f64 = 5.0;
+
+pub(super) fn osc_tools() -> [ToolDefinition; 5] {
 	let name = |name| ToolName::new(name).expect("non-empty tool name");
 	[
 		ToolDefinition::new(
@@ -53,6 +74,23 @@ pub(super) fn osc_tools() -> [ToolDefinition; 4] {
 				"type": "object",
 				"properties": {"height": {"type": "number", "description": "Eye height in metres"}},
 				"required": ["height"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(PRESS_TOOL),
+			"Press one of VRChat's input buttons, holding it for `seconds` (0.1 by \
+			 default, at most 5): Jump jumps; Voice toggles the user's mute (with \
+			 toggle voice on); Move*/Look* walk or turn while held; Run runs while held \
+			 with a move; ComfortLeft/ComfortRight snap-turn once; \
+			 QuickMenuToggleLeft opens or closes the quick menu.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {
+					"button": {"type": "string", "enum": BUTTONS},
+					"seconds": {"type": "number"}
+				},
+				"required": ["button"],
 				"additionalProperties": false
 			}),
 		),
@@ -110,6 +148,33 @@ pub(super) async fn send(osc: &dyn Osc, arguments: &Map<String, Value>) -> Strin
 			}
 		}
 		Err(error) => format!("Could not send: {error}"),
+	}
+}
+
+/// `press`: one input button, pressed for `seconds`, then released.
+pub(super) async fn press(osc: &dyn Osc, arguments: &Map<String, Value>) -> String {
+	let Some(button) = arguments
+		.get("button")
+		.and_then(Value::as_str)
+		.filter(|button| BUTTONS.contains(button))
+	else {
+		return format!("Missing button: one of {}.", BUTTONS.join(", "));
+	};
+	let seconds = arguments
+		.get("seconds")
+		.and_then(Value::as_f64)
+		.unwrap_or(0.1)
+		.clamp(0.05, MOST_SECONDS);
+	let address = format!("/input/{button}");
+	if let Err(error) = osc.send(&address, OscValue::Int(1)).await {
+		return format!("Could not send: {error}");
+	}
+	tokio::time::sleep(Duration::from_secs_f64(seconds)).await;
+	// Released whatever happens: a held move keeps walking, and an unreleased
+	// button ignores its next press.
+	match osc.send(&address, OscValue::Int(0)).await {
+		Ok(()) => format!("Pressed {button} for {seconds:.1} s."),
+		Err(error) => format!("Could not release {button}: {error}"),
 	}
 }
 
@@ -260,5 +325,45 @@ fn heights_stay_within_the_world_limits() {
 		clamped_height(&listing(1.0, false), 2.0)
 			.unwrap_err()
 			.contains("scaling")
+	);
+}
+
+/// Records what is sent, for tests; never a live VRChat.
+#[cfg(test)]
+#[derive(Default)]
+struct FakeOsc(std::sync::Mutex<Vec<(String, OscValue)>>);
+
+#[cfg(test)]
+impl Osc for FakeOsc {
+	fn query<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<String, String>> {
+		Box::pin(async { Ok(String::new()) })
+	}
+
+	fn send<'a>(
+		&'a self,
+		address: &'a str,
+		value: OscValue,
+	) -> crate::BoxFuture<'a, Result<(), String>> {
+		self.0.lock().unwrap().push((address.to_owned(), value));
+		Box::pin(async { Ok(()) })
+	}
+}
+
+#[test]
+fn presses_and_releases_only_listed_buttons() {
+	let osc = FakeOsc::default();
+	let runtime = crate::runtime().unwrap();
+	let press = |arguments: Value| runtime.block_on(press(&osc, arguments.as_object().unwrap()));
+	assert_eq!(
+		press(serde_json::json!({"button": "Jump"})),
+		"Pressed Jump for 0.1 s."
+	);
+	assert!(press(serde_json::json!({"button": "PanicButton"})).starts_with("Missing button"));
+	assert_eq!(
+		*osc.0.lock().unwrap(),
+		[
+			("/input/Jump".to_owned(), OscValue::Int(1)),
+			("/input/Jump".to_owned(), OscValue::Int(0)),
+		]
 	);
 }

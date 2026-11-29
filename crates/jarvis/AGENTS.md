@@ -94,7 +94,9 @@ Behaviour:
   With the VRChat tools: `host_hangout` (`create_instance`, then `invite`s),
   `join_friend` (`join`, else `request_invite`), `whats_happening` (VRCX,
   else `getFriends`), `check_notifications` (`notifications`, `respond` only
-  when asked) and `pick_world`. A test checks every tool a skill names exists.
+  when asked) and `pick_world`. With the OSC tools, `game_actions` (jump,
+  mute through `MuteSelf` then `Voice`, walk, snap-turn, quick menu).
+  A test checks every tool a skill names exists.
   Whole-command recognition aliases also accept "inflates", "inflated",
   "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
   "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`
@@ -150,6 +152,11 @@ Behaviour:
   parameters from their OSCQuery declaration). `Jarvis::new` takes the host's
   `Arc<dyn Osc>` (poibox wraps its `Chatbox`), so there is one VRChat OSC
   connection and this crate needs no OSC dependency.
+- `press` (OSC tools) sends `/input/<button>` 1, waits `seconds` (0.1 by
+  default, 0.05-5, well inside the 20 s tool timeout), then 0. Only
+  `BUTTONS`: jump, voice, run, move, look, comfort turns and the left quick
+  menu; not the panic button (Safe Mode) or hand actions. Not checked against
+  a live VRChat; the panel shows these with a gamepad icon.
 - `vrcfury_internal` hides VRCFury bookkeeping (`VF<n>_TC_…` tracking control,
   `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
   `osc_send`; changing tracking control can disable head, hand or foot tracking.

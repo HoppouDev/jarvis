@@ -64,6 +64,7 @@ pub(crate) async fn run(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Setti
 		(osc::OSC_SEND_TOOL, Some(osc)) => osc::send(osc, arguments).await,
 		(osc::SET_HEIGHT_TOOL, Some(osc)) => osc::set_height(osc, arguments).await,
 		(osc::GET_HEIGHT_TOOL, Some(osc)) => osc::get_height(osc).await,
+		(osc::PRESS_TOOL, Some(osc)) => osc::press(osc, arguments).await,
 		(skills::USE_SKILL_TOOL, _) => skills::run(text("name")),
 		_ => "Unknown tool.".to_owned(),
 	}

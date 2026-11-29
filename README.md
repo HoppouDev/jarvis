@@ -18,6 +18,8 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
   invite Bob"), answer notifications, switch to a favourite avatar, boop.
 - VRCX's local database, if you use VRCX: friends, bios, where friends were
   and whom you met, answered without VRChat requests.
+- In-game actions over OSC: jump, mute or unmute, walk, turn, open the quick
+  menu.
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m, through
   the `resize_avatar` skill and the height tools.
 - Memory with rig-memory: conversations are kept between runs and summarized
