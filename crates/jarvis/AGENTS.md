@@ -68,6 +68,8 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   by default). It refuses when `eyeheightscalingallowed` is false or the
   height is already at the limit. Live VRChat reported the height as
   `/avatar/eyeheight f = [0.735]`.
+  With the OSC tools, the model also gets `set_height` (metres), clamped and
+  refused the same way (`clamped_height`).
   Whole-command recognition aliases also accept "inflates", "inflated",
   "in flight" / "in-flight", "deflates", "deflated", "deflayed", "defleit" and
   "de flat" (case-insensitive, whitespace normalized). `correct_command(text)`
@@ -192,13 +194,16 @@ Jarvis, a spoken assistant on any OpenAI-compatible chat API through `rig-core`
   (`reply_text`: URL and empty fields dropped, `fields` keeps only the keys
   asked for, lists cut at whole items past 8000 characters with "showing K of
   N"). VRChat's guideline is "Do not make queries to the API more than once
-  per 60 seconds": `Gate` (shared by default, fresh per test) refuses a call
-  inside the minute with the seconds left, rounded up (waiting would outlast
-  the 20 s tool timeout), and answers a GET repeated inside it from the reply
-  already fetched. Login, verify and status don't go through it. 401 and 429
-  get their own messages. Deprecated operations are left out. Refused: every
-  `authentication` operation but `AUTH_READS`, always; `UNSAFE` (unfriend,
-  block, delete, spend, group bans…) unless
+  per 60 seconds", aimed at apps that poll all the time. Jarvis calls only
+  when asked, so `Gate` (shared by default, fresh per test) allows a burst of
+  `BURST` (5) calls a minute and refuses one past it with the seconds left,
+  rounded up (waiting would outlast the 20 s tool timeout); a GET repeated
+  inside the minute gets the reply already fetched. Login, verify and status
+  don't go through it. 401 and 429 get their own messages. `friend_request`
+  takes a `usr_…` id or an exact display name (case-insensitive), looked up
+  with `searchUsers` first (two calls of the burst). Deprecated operations
+  are left out. Refused: every `authentication` operation but `AUTH_READS`,
+  always; `UNSAFE` (unfriend, block, delete, spend, group bans…) unless
   `vrchat_allow_unsafe` (off, so `Settings::default()` is safe too). A test
   checks every listed id is in the spec. Login (`login`, `verify`, `status`,
   `logout`, blocking) uses a `vrchatapi` `Configuration` whose client keeps

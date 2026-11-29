@@ -21,6 +21,7 @@ use crate::Settings;
 pub(crate) const SEARCH_TOOL: &str = "vrchat_api_search";
 pub(crate) const DESCRIBE_TOOL: &str = "vrchat_api_describe";
 pub(crate) const CALL_TOOL: &str = "vrchat_api_call";
+pub(crate) const FRIEND_TOOL: &str = "friend_request";
 
 const BASE_URL: &str = "https://api.vrchat.cloud/api/1";
 /// VRChat's API spec v1.23.0 (MIT, github.com/vrchatapi/specification), the
@@ -163,42 +164,50 @@ impl Default for Account {
 }
 
 /// VRChat's guideline for apps: "Do not make queries to the API more than once per
-/// 60 seconds." A call inside that minute is refused with the time left rather
-/// than waited out (a minute would outlast the tool's timeout and stall a spoken
-/// answer), and a GET repeated inside it gets the reply already fetched.
+/// 60 seconds." It is aimed at apps that poll all the time; Jarvis only calls when
+/// asked, so it allows a burst of [`BURST`] calls a minute. One past that is
+/// refused with the time left rather than waited out (it would outlast the tool's
+/// timeout and stall a spoken answer), and a GET repeated inside the minute gets
+/// the reply already fetched.
 #[derive(Default)]
 struct Gate {
-	last: Option<Instant>,
+	/// When the calls of the last minute were sent.
+	sent: Vec<Instant>,
 	/// GET replies of the last minute, by the call's arguments.
 	replies: HashMap<String, (Instant, String)>,
 }
 
 const GAP: Duration = Duration::from_secs(60);
+const BURST: usize = 5;
 
 impl Gate {
-	/// `Err` with the reply to give instead of a request, or reserves this minute
-	/// for one and gives the reservation it replaced, to restore if the request
-	/// never reaches VRChat.
-	fn check(&mut self, key: &str, get: bool) -> Result<Option<Instant>, String> {
+	/// `Err` with the reply to give instead of a request, or reserves a place in
+	/// this minute's burst (`unreserve` gives it back if the request never reaches
+	/// VRChat).
+	fn check(&mut self, key: &str, get: bool) -> Result<(), String> {
 		self.replies.retain(|_, (at, _)| at.elapsed() < GAP);
 		if let Some((at, reply)) = self.replies.get(key).filter(|_| get) {
 			return Err(format!(
-				"{reply} (the same reply as {} s ago: VRChat asks apps for at most one request a minute)",
+				"{reply} (the same reply as {} s ago: VRChat asks apps not to repeat requests)",
 				at.elapsed().as_secs()
 			));
 		}
-		if let Some(left) = self.last.map(|at| GAP.saturating_sub(at.elapsed()))
-			&& !left.is_zero()
-		{
+		self.sent.retain(|at| at.elapsed() < GAP);
+		if self.sent.len() >= BURST {
+			let left = GAP.saturating_sub(self.sent[0].elapsed());
 			return Err(format!(
-				"Not sent: VRChat asks apps for at most one API request a minute, and the \
-				 next is allowed in {} s. Answer with what you have, or use another tool \
-				 that has it.",
+				"Not sent: VRChat limits how often apps call its API, and the next call is \
+				 allowed in {} s. Answer with what you have, or use another tool that has it.",
 				// Rounded up: "0 s" would invite an immediate retry.
 				left.as_secs_f32().ceil() as u64
 			));
 		}
-		Ok(self.last.replace(Instant::now()))
+		self.sent.push(Instant::now());
+		Ok(())
+	}
+
+	fn unreserve(&mut self) {
+		self.sent.pop();
 	}
 }
 
@@ -461,10 +470,9 @@ impl Account {
 			.lock()
 			.unwrap_or_else(|poisoned| poisoned.into_inner())
 			.check(&key, get);
-		let previous = match checked {
-			Ok(previous) => previous,
-			Err(reply) => return reply,
-		};
+		if let Err(reply) = checked {
+			return reply;
+		}
 		let method = reqwest::Method::from_bytes(operation.method.to_uppercase().as_bytes())
 			.unwrap_or(reqwest::Method::GET);
 		let mut request = config.client.request(method, url).header(
@@ -483,7 +491,7 @@ impl Account {
 				self.gate
 					.lock()
 					.unwrap_or_else(|poisoned| poisoned.into_inner())
-					.last = previous;
+					.unreserve();
 				return format!("Could not reach VRChat: {error}");
 			}
 		};
@@ -524,6 +532,46 @@ impl Account {
 				reply
 			}
 		}
+	}
+}
+
+impl Account {
+	/// Sends a friend request to `user`, a user id (`usr_…`) or an exact display
+	/// name, which is looked up with `searchUsers` first.
+	async fn friend_request(&self, settings: &Settings, user: &str) -> String {
+		let user = user.trim();
+		let id = if user.starts_with("usr_") {
+			user.to_owned()
+		} else {
+			let search = serde_json::json!({
+				"operation_id": "searchUsers",
+				"query": {"search": user, "n": 10},
+				"fields": ["id", "displayName"]
+			});
+			let reply = self
+				.call(settings, search.as_object().expect("object"))
+				.await;
+			let Some(found) = reply.strip_prefix("VRChat answered 200 OK: ") else {
+				return reply;
+			};
+			// The first value only: a cached reply has a note after it.
+			let users = serde_json::Deserializer::from_str(found)
+				.into_iter::<Vec<Value>>()
+				.next()
+				.and_then(Result::ok)
+				.unwrap_or_default();
+			let matched = users.iter().find(|found| {
+				found["displayName"]
+					.as_str()
+					.is_some_and(|name| name.eq_ignore_ascii_case(user))
+			});
+			match matched.and_then(|found| found["id"].as_str()) {
+				Some(id) => id.to_owned(),
+				None => return format!("No VRChat user is called {user}."),
+			}
+		};
+		let send = serde_json::json!({"operation_id": "friend", "path": {"userId": id}});
+		self.call(settings, send.as_object().expect("object")).await
 	}
 }
 
@@ -919,7 +967,7 @@ fn short(text: &str, most: usize) -> String {
 	}
 }
 
-pub(crate) fn tools() -> [ToolDefinition; 3] {
+pub(crate) fn tools() -> [ToolDefinition; 4] {
 	let object = |properties: Value, required: &[&str]| {
 		serde_json::json!({
 			"type": "object",
@@ -950,8 +998,8 @@ pub(crate) fn tools() -> [ToolDefinition; 3] {
 			ToolName::new(CALL_TOOL).expect("non-empty tool name"),
 			"Call a VRChat web API operation as the user, with the parameters \
 			 vrchat_api_describe listed: `path` and `query` by name, `body` as JSON, and \
-			 `fields` to get only the keys you need. VRChat asks apps for at most one \
-			 request a minute, so plan for one call per question, try vrcx_query first when \
+			 `fields` to get only the keys you need. VRChat limits how often apps call it, so \
+			 make few calls, try vrcx_query first when \
 			 it is offered, and ask for exactly what you need. Report what changed when an \
 			 operation acts on the account.",
 			object(
@@ -969,15 +1017,29 @@ pub(crate) fn tools() -> [ToolDefinition; 3] {
 				&["operation_id"],
 			),
 		),
+		ToolDefinition::new(
+			ToolName::new(FRIEND_TOOL).expect("non-empty tool name"),
+			"Send a VRChat friend request to a user, by their user id (usr_…) or exact \
+			 display name.",
+			object(
+				serde_json::json!({"user": {"type": "string", "description": "User id or display name"}}),
+				&["user"],
+			),
+		),
 	]
 }
 
-/// Runs one of the three VRChat tools.
+/// Runs one of the VRChat tools.
 pub(crate) async fn run(name: &str, arguments: &Map<String, Value>, settings: &Settings) -> String {
 	let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
 	match name {
 		SEARCH_TOOL => search(text("query"), settings),
 		DESCRIBE_TOOL => describe(text("operation_id"), settings),
+		FRIEND_TOOL => {
+			Account::default()
+				.friend_request(settings, text("user"))
+				.await
+		}
 		_ => Account::default().call(settings, arguments).await,
 	}
 }
@@ -1190,6 +1252,36 @@ fn logging_in_again_drops_the_old_session_but_keeps_the_device() {
 }
 
 #[test]
+fn friend_requests_look_up_display_names() {
+	let (mut account, session) = test_account("friend");
+	std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+	std::fs::write(&session, "auth=abc").unwrap();
+	let (url, server) = fake_vrchat(vec![
+		(
+			200,
+			"",
+			serde_json::json!([
+				{"id": "usr_2", "displayName": "Bobby"},
+				{"id": "usr_1", "displayName": "Bob"}
+			]),
+		),
+		(200, "", serde_json::json!({"type": "friendRequest"})),
+	]);
+	account.base = url;
+	let settings = settings();
+	let runtime = crate::runtime().unwrap();
+	let reply = runtime.block_on(account.friend_request(&settings, "bob"));
+	assert!(reply.starts_with("VRChat answered 200 OK"), "{reply}");
+	let requests = server.join().unwrap();
+	assert!(requests[0].starts_with("GET /users?"), "{}", requests[0]);
+	assert!(
+		requests[1].starts_with("POST /user/usr_1/friendRequest "),
+		"{}",
+		requests[1]
+	);
+}
+
+#[test]
 fn calls_operations_with_the_session_and_reports_limits() {
 	let (mut account, session) = test_account("call");
 	std::fs::create_dir_all(session.parent().unwrap()).unwrap();
@@ -1213,18 +1305,22 @@ fn calls_operations_with_the_session_and_reports_limits() {
 		serde_json::json!({"operation_id": "getFriends", "query": {"offline": false, "n": 5}});
 	let friends = r#"VRChat answered 200 OK: [{"displayName":"Friend","location":"offline"}]"#;
 	assert_eq!(call(asked.clone()), friends);
-	// Within the minute: the same call gets the same reply, any other waits.
+	// Within the minute: the same call gets the same reply, and one past the burst waits.
 	assert!(call(asked).starts_with(&format!("{friends} (the same reply as 0 s ago")));
+	account
+		.gate
+		.lock()
+		.unwrap()
+		.sent
+		.extend([Instant::now(); BURST - 1]);
 	let other = call(serde_json::json!({"operation_id": "getFriends"}));
 	assert!(
 		other.starts_with("Not sent:") && other.contains("allowed in 60 s"),
 		"{other}"
 	);
-	// A new minute (a fresh gate) for each of the next two.
-	let fresh = |account: &Account| *account.gate.lock().unwrap() = Gate::default();
-	fresh(&account);
+	// A new minute (a fresh gate) for the next two.
+	*account.gate.lock().unwrap() = Gate::default();
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("(429)"));
-	fresh(&account);
 	assert!(call(serde_json::json!({"operation_id": "getFriends"})).contains("log in again"));
 	// A session VRChat ended is forgotten, so the tools stop being offered.
 	assert!(!session.exists());

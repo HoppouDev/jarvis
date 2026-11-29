@@ -937,8 +937,9 @@ fn reports_local_utc_and_any_offset() {
 }
 const OSC_QUERY_TOOL: &str = "osc_query";
 const OSC_SEND_TOOL: &str = "osc_send";
+const SET_HEIGHT_TOOL: &str = "set_height";
 
-fn osc_tools() -> [ToolDefinition; 2] {
+fn osc_tools() -> [ToolDefinition; 3] {
 	let name = |name| ToolName::new(name).expect("non-empty tool name");
 	[
 		ToolDefinition::new(
@@ -968,6 +969,16 @@ fn osc_tools() -> [ToolDefinition; 2] {
 					"value": {"type": ["boolean", "number", "string"]}
 				},
 				"required": ["address", "value"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(SET_HEIGHT_TOOL),
+			"Set the user's avatar eye height in metres, within the world's limits.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {"height": {"type": "number", "description": "Eye height in metres"}},
+				"required": ["height"],
 				"additionalProperties": false
 			}),
 		),
@@ -1004,6 +1015,12 @@ fn listed<'a>(listing: &'a str, path: &str) -> Option<&'a str> {
 /// The eye height `delta` metres from the current one within the world's limits,
 /// or why the avatar can't change size.
 fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
+	clamped_height(listing, |current| current + delta)
+}
+
+/// The height `target` picks from the current one, within the world's limits, or
+/// why the avatar can't change size.
+fn clamped_height(listing: &str, target: impl Fn(f32) -> f32) -> Result<f32, String> {
 	let number = |path| -> Option<f32> { listed(listing, path)?.parse().ok() };
 	if listed(listing, "/avatar/eyeheightscalingallowed") == Some("false") {
 		return Err("This world doesn't allow avatar scaling.".to_owned());
@@ -1013,14 +1030,15 @@ fn resized_height(listing: &str, delta: f32) -> Result<f32, String> {
 		number("/avatar/eyeheightmin").unwrap_or(0.2),
 		number("/avatar/eyeheightmax").unwrap_or(5.0),
 	);
-	let target = (current + delta).clamp(min, max);
-	if (target - current).abs() < 0.01 {
+	let wanted = target(current);
+	let clamped = wanted.clamp(min, max);
+	if (clamped - current).abs() < 0.01 && (wanted - current).abs() >= 0.01 {
 		return Err(format!(
 			"You're already as {} as this world allows.",
-			if delta > 0.0 { "big" } else { "small" }
+			if wanted > current { "big" } else { "small" }
 		));
 	}
-	Ok(target)
+	Ok(clamped)
 }
 
 async fn resize(osc: &dyn Osc, delta: f32, activity: &dyn Fn(Progress)) -> anyhow::Result<String> {
@@ -1128,6 +1146,8 @@ fn inflate_and_deflate_change_eye_height_within_limits() {
 	assert_eq!(resized_height(&listing(0.735, true), 1.0), Ok(1.735));
 	assert_eq!(resized_height(&listing(4.5, true), 1.0), Ok(5.0));
 	assert_eq!(resized_height(&listing(0.735, true), -1.0), Ok(0.2));
+	assert_eq!(clamped_height(&listing(0.735, true), |_| 10.0), Ok(5.0));
+	assert_eq!(clamped_height(&listing(0.735, true), |_| 1.5), Ok(1.5));
 	assert!(
 		resized_height(&listing(5.0, true), 1.0)
 			.unwrap_err()
@@ -1151,9 +1171,13 @@ async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Settings) -
 	let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str);
 	match (call.function.name.as_str(), osc) {
 		(TIME_TOOL, _) => time_report(chrono::Utc::now(), text("utc_offset")),
-		(name @ (vrchat::SEARCH_TOOL | vrchat::DESCRIBE_TOOL | vrchat::CALL_TOOL), _) => {
-			vrchat::run(name, arguments, settings).await
-		}
+		(
+			name @ (vrchat::SEARCH_TOOL
+			| vrchat::DESCRIBE_TOOL
+			| vrchat::CALL_TOOL
+			| vrchat::FRIEND_TOOL),
+			_,
+		) => vrchat::run(name, arguments, settings).await,
 		(vrcx::QUERY_TOOL, _) => {
 			let sql = text("sql").unwrap_or_default().to_owned();
 			// SQLite blocks; it runs off the async thread.
@@ -1170,6 +1194,22 @@ async fn run_tool(call: &ToolCall, osc: Option<&dyn Osc>, settings: &Settings) -
 			}
 			None => "Missing url.".to_owned(),
 		},
+		(SET_HEIGHT_TOOL, Some(osc)) => {
+			let Some(height) = arguments.get("height").and_then(serde_json::Value::as_f64) else {
+				return "Missing height.".to_owned();
+			};
+			let listing = match osc.query("/avatar").await {
+				Ok(listing) => listing,
+				Err(error) => return format!("Could not read: {error}"),
+			};
+			match clamped_height(&listing, |_| height as f32) {
+				Ok(target) => match osc.send("/avatar/eyeheight", OscValue::Float(target)).await {
+					Ok(()) => format!("Set the eye height to {target:.2} m."),
+					Err(error) => format!("Could not send: {error}"),
+				},
+				Err(why) => why,
+			}
+		}
 		(OSC_QUERY_TOOL, Some(osc)) => osc
 			.query(text("path").unwrap_or("/avatar/parameters"))
 			.await
