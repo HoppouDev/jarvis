@@ -13,7 +13,7 @@ mod worker;
 
 pub use activity::{Action, Activity, Exchange, History, Progress};
 pub use models::{ModelInfo, Reasoning, balance, models};
-pub use settings::{Settings, is_openrouter, load_key, save_key};
+pub use settings::{Settings, is_openrouter, load_key};
 pub use tools::{vrchat, vrcx};
 pub use wake::{correct_command, question};
 pub use worker::Jarvis;

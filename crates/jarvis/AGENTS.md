@@ -324,4 +324,5 @@ Behaviour:
   poibox still keeps its own `jarvis_*` entries in its `config.toml`.
 - The API key is never in `config.toml`: `save_key`/`load_key` use
   `<config dir>/poibox/jarvis.key`, created with mode 0600; an empty key deletes
-  it. `jarvis_panel` saves it whenever it changes. Never log the key.
+  it. `Settings::save` writes it after `jarvis.toml`; `save_key` is private,
+  so no host saves it separately. Never log the key.

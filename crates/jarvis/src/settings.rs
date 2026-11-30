@@ -41,7 +41,7 @@ pub struct Settings {
 	/// Offer a read-only query of VRCX's local database (friends, bios, locations,
 	/// history), which answers much without VRChat API requests.
 	pub vrcx: bool,
-	/// Never written to the config file: [`load_key`] and [`save_key`] keep it apart.
+	/// Never written to the config file: [`load_key`] and [`Settings::save`] keep it apart.
 	#[serde(skip)]
 	pub key: String,
 }
@@ -121,7 +121,7 @@ impl Settings {
 		}
 	}
 
-	/// Saves everything but the key, which [`save_key`] stores.
+	/// Saves the settings to `jarvis.toml` and the key to its own file.
 	pub fn save(&self) -> anyhow::Result<()> {
 		let path = config_path().context("No configuration folder available")?;
 		std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
@@ -129,7 +129,7 @@ impl Settings {
 		let partial = path.with_extension("toml.part");
 		std::fs::write(&partial, toml::to_string(self)?)?;
 		std::fs::rename(&partial, &path)?;
-		Ok(())
+		save_key(&self.key).context("The API key couldn't be saved")
 	}
 
 	fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
@@ -186,7 +186,7 @@ pub fn load_key() -> String {
 }
 
 /// Saves `key`, or deletes the file when it is empty.
-pub fn save_key(key: &str) -> anyhow::Result<()> {
+fn save_key(key: &str) -> anyhow::Result<()> {
 	let path = key_path().context("No configuration folder available")?;
 	if key.is_empty() {
 		return match std::fs::remove_file(&path) {

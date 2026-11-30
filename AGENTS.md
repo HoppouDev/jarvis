@@ -14,8 +14,8 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
   osc)`, then `panel.ui(ui)` each frame, filling the `ui` it's given): the chat
   with every action Jarvis reports (`ask_with_activity`) in grouped boxes, the
   message box with model and thinking pickers, and the settings page. It
-  saves its settings with `Settings::save` (`~/.config/poibox/jarvis.toml`)
-  and the API key with `save_key` as it changes; a failed key save shows on the
+  saves its settings with `Settings::save` (`~/.config/poibox/jarvis.toml`,
+  and the API key beside it) whenever they change; a failed save shows on the
   settings page with a retry. Hosts don't save the key.
   Memory starts on, so the conversation and its actions resume
   (`Jarvis::history`); that is poibox's saved conversation, shared with it.

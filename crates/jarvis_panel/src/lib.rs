@@ -228,8 +228,6 @@ pub struct JarvisPanel {
 	saved: Settings,
 	/// Why the settings couldn't be saved, shown on the settings page.
 	save_error: Option<String>,
-	/// Why the API key couldn't be saved, shown with a retry on the settings page.
-	key_error: Option<String>,
 	/// The answer as it streams in, shown in place of "Thinking…".
 	streaming: String,
 	/// Entries, streamed text and questions waiting, when the conversation last
@@ -271,7 +269,6 @@ impl JarvisPanel {
 			settings: settings.clone(),
 			saved: settings,
 			save_error: None,
-			key_error: None,
 			streaming: String::new(),
 			expanded: Default::default(),
 			seen: (0, 0, 0),
@@ -889,11 +886,9 @@ impl JarvisPanel {
 					ui.visuals_mut().extreme_bg_color = BASE;
 					if let Some(error) = &self.save_error {
 						error_box(ui, &format!("Settings couldn't be saved: {error}"));
-					}
-					if let Some(error) = &self.key_error {
-						error_box(ui, &format!("The API key couldn't be saved: {error}"));
-						if ui.small_button("Retry saving the API key").clicked() {
-							self.save_key();
+						if ui.small_button("Retry saving").clicked() {
+							self.save_error =
+								self.settings.save().err().map(|error| format!("{error:#}"));
 						}
 					}
 
@@ -1002,13 +997,6 @@ impl JarvisPanel {
 }
 
 impl JarvisPanel {
-	fn save_key(&mut self) {
-		self.key_error = jarvis::save_key(&self.settings.key)
-			.err()
-			.map(|error| format!("{error:#}"));
-		self.saved.key.clone_from(&self.settings.key);
-	}
-
 	/// Draws the panel into `ui`, filling it: the chat or the settings page.
 	pub fn ui(&mut self, ui: &mut egui::Ui) {
 		// A new key or API means another account's balance; read once typing pauses.
@@ -1023,10 +1011,6 @@ impl JarvisPanel {
 			self.refresh_balance(&ui.ctx().clone());
 		} else if self.balance_stale.is_some() {
 			ui.ctx().request_repaint_after(Duration::from_secs(1));
-		}
-		// The key has its own file (`Settings::save` skips it).
-		if self.settings.key != self.saved.key {
-			self.save_key();
 		}
 		if self.settings.memory && !self.saved.memory {
 			self.resume(ui.ctx());
