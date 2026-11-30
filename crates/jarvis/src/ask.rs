@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use futures_util::StreamExt as _;
+use rig_core::completion::message::ToolName;
 use rig_core::completion::message::{AssistantContent, ToolResultContent};
-use rig_core::completion::{CompletionRequest, Message};
+use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
 use rig_core::streaming::{Item, StreamEvent};
 
 use crate::activity::{call_detail, describe_call, screenshot_detail, web_searches};
@@ -30,7 +31,33 @@ const PREAMBLE: &str = "You are Jarvis, a voice assistant inside a VRChat speech
 	Be extremely brief: answer in one short sentence, ideally under 15 words, never more \
 	than two. Give only the answer, with no greeting, preamble, caveats, follow-up offers \
 	or questions back. Use plain spoken words: no lists, markdown, emoji or URLs. \
-	Deliver the final answer through final_answer, one short sentence per array item.";
+	Deliver the final answer through final_answer, one short sentence per array item. \
+	Only when you can't go on without something only the user knows, such as a \
+	confirmation a tool asks for, call ask_user instead; their reply is the next question.";
+
+pub(crate) const ASK_USER_TOOL: &str = "ask_user";
+
+fn ask_user_tool() -> ToolDefinition {
+	ToolDefinition::new(
+		ToolName::new(ASK_USER_TOOL).expect("non-empty tool name"),
+		"Ask the user one short spoken question and end this turn, when you need their \
+		 answer to go on (a confirmation or a detail only they know). Their spoken reply \
+		 comes back as the next question, without the wake word.",
+		serde_json::json!({
+			"type": "object",
+			"properties": {"question": {"type": "string"}},
+			"required": ["question"],
+			"additionalProperties": false
+		}),
+	)
+}
+
+/// What a question ended with: the answer, and whether it is a question back to
+/// the user ([`ASK_USER_TOOL`]) whose reply is awaited.
+pub(crate) struct Turn {
+	pub text: String,
+	pub asks: bool,
+}
 
 /// The same tool call (name and arguments) this many times in one question ends it.
 const REPEATS: usize = 3;
@@ -118,6 +145,7 @@ fn replies_become_plain_sentences() {
 	assert_eq!(plain("Plain answer."), "Plain answer.");
 }
 
+#[cfg(test)]
 pub(crate) async fn ask(
 	settings: &Settings,
 	osc: Option<&dyn Osc>,
@@ -126,6 +154,20 @@ pub(crate) async fn ask(
 	max_output: Option<u32>,
 	activity: &dyn Fn(Progress),
 ) -> anyhow::Result<String> {
+	ask_turn(settings, osc, history, question, max_output, activity)
+		.await
+		.map(|turn| turn.text)
+}
+
+pub(crate) async fn ask_turn(
+	settings: &Settings,
+	osc: Option<&dyn Osc>,
+	history: &[Message],
+	question: &str,
+	max_output: Option<u32>,
+	activity: &dyn Fn(Progress),
+) -> anyhow::Result<Turn> {
+	let answered = |text: String| Turn { text, asks: false };
 	anyhow::ensure!(
 		!settings.key.is_empty(),
 		"Add an API key on the Jarvis page"
@@ -148,6 +190,7 @@ pub(crate) async fn ask(
 			.preamble(PREAMBLE)
 			.max_tokens(u64::from(max_tokens));
 		request = request.tool(speech::tool());
+		request = request.tool(ask_user_tool());
 		request = request.tools(tools::offered(settings, osc.is_some()));
 		let mut extra = serde_json::Map::new();
 		if settings.searches_web() {
@@ -235,7 +278,18 @@ pub(crate) async fn ask(
 			.iter()
 			.find(|call| call.function.name.as_str() == speech::TOOL)
 		{
-			return speech.finish(&answer.function.arguments, activity);
+			return speech
+				.finish(&answer.function.arguments, activity)
+				.map(answered);
+		}
+		if let Some(asked) = calls
+			.iter()
+			.find(|call| call.function.name.as_str() == ASK_USER_TOOL)
+		{
+			let text = asked.function.arguments.get("question");
+			let text = plain(text.and_then(serde_json::Value::as_str).unwrap_or(""));
+			anyhow::ensure!(!text.is_empty(), "Jarvis asked an empty question");
+			return Ok(Turn { text, asks: true });
 		}
 		if !calls.is_empty() && !streamed.is_empty() {
 			// What streamed was a preface to tool calls, not the answer.
@@ -252,7 +306,7 @@ pub(crate) async fn ask(
 					"Jarvis returned no answer"
 				})
 			);
-			return Ok(text);
+			return Ok(answered(text));
 		}
 		for call in &calls {
 			let signature = format!(
@@ -783,4 +837,27 @@ fn keeps_calling_tools_until_the_model_answers() {
 			"{body}"
 		);
 	}
+}
+
+#[test]
+fn asking_the_user_ends_the_turn_with_the_question() {
+	let (url, server) = fake_chat_server(vec![serde_json::json!({
+		"role": "assistant", "content": null, "tool_calls": [{
+			"id": "ask", "type": "function",
+			"function": {"name": ASK_USER_TOOL, "arguments": "{\"question\":\"Is your mirror open?\"}"}
+		}]
+	})]);
+	let settings = Settings {
+		base_url: url,
+		model: "test".into(),
+		key: "test-key".into(),
+		..Settings::default()
+	};
+	let turn = runtime()
+		.unwrap()
+		.block_on(ask_turn(&settings, None, &[], "Fly.", None, &|_| {}))
+		.unwrap();
+	assert_eq!(turn.text, "Is your mirror open?");
+	assert!(turn.asks);
+	assert!(server.join().unwrap()[0].contains(ASK_USER_TOOL));
 }

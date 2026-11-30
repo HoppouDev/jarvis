@@ -1,6 +1,7 @@
 //! Jarvis's worker thread: one question at a time, with its memory.
 
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use crate::models::{fetch_models, supported_reasoning};
 use crate::{Activity, History, ModelInfo, Osc, Progress, Settings, ask, memory, runtime};
@@ -19,13 +20,21 @@ enum Job {
 #[derive(Clone)]
 pub struct Jarvis {
 	tx: mpsc::Sender<Job>,
+	/// When Jarvis asked the user a question ([`ask::ASK_USER_TOOL`]) still unanswered.
+	asked: Arc<Mutex<Option<Instant>>>,
 }
+
+/// How long after asking the user something their speech counts as the reply.
+const REPLY_WINDOW: Duration = Duration::from_secs(60);
 
 impl Jarvis {
 	/// `osc` is the app's VRChat OSC connection, used by the avatar and OSC tools.
 	pub fn new(osc: Option<Arc<dyn Osc>>) -> Self {
 		let (tx, rx) = mpsc::channel::<Job>();
+		let asked = Arc::new(Mutex::new(None));
+		let asked_on_worker = asked.clone();
 		std::thread::spawn(move || {
+			let asked = asked_on_worker;
 			let runtime = match runtime() {
 				Ok(runtime) => runtime,
 				Err(error) => return tracing::error!("Jarvis could not start: {error}"),
@@ -39,6 +48,10 @@ impl Jarvis {
 			for job in rx {
 				let (mut settings, question, activity, reply) = match job {
 					Job::Ask(settings, question, activity, reply) => {
+						// Any new question ends a wait for a reply.
+						*asked
+							.lock()
+							.unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 						(settings, question, activity, reply)
 					}
 					Job::Forget => {
@@ -99,7 +112,7 @@ impl Jarvis {
 					let model = listed.as_ref().and_then(|(_, _, model)| model.as_ref());
 					settings.reasoning = supported_reasoning(&settings.reasoning, model);
 					let max_output = model.and_then(|model| model.max_output);
-					ask::ask(
+					ask::ask_turn(
 						&settings,
 						osc.as_deref(),
 						&history,
@@ -110,6 +123,14 @@ impl Jarvis {
 					.await
 				});
 				let answered = answer.is_ok();
+				// Set before the reply, so the host sees it while speaking the question.
+				*asked
+					.lock()
+					.unwrap_or_else(|poisoned| poisoned.into_inner()) = answer
+					.as_ref()
+					.is_ok_and(|turn| turn.asks)
+					.then(Instant::now);
+				let answer = answer.map(|turn| turn.text);
 				if let Ok(text) = &answer {
 					memory.push(&question, text, actions.take());
 					if let Err(error) = memory.save() {
@@ -126,7 +147,27 @@ impl Jarvis {
 				}
 			}
 		});
-		Self { tx }
+		Self { tx, asked }
+	}
+
+	/// The question in `text`: after the wake word as [`crate::question`] finds it,
+	/// or, within a minute of Jarvis asking the user something, the whole of `text`
+	/// as their reply (once).
+	pub fn question<'a>(&self, text: &'a str) -> Option<&'a str> {
+		if let Some(question) = crate::question(text) {
+			return Some(question);
+		}
+		let reply = text.trim();
+		let mut asked = self
+			.asked
+			.lock()
+			.unwrap_or_else(|poisoned| poisoned.into_inner());
+		let waiting = asked.is_some_and(|at| at.elapsed() < REPLY_WINDOW);
+		if !waiting || reply.is_empty() {
+			return None;
+		}
+		*asked = None;
+		Some(reply)
 	}
 
 	/// Asks `question`; `reply` runs on Jarvis's thread with the answer or error.
@@ -194,4 +235,20 @@ fn only_a_different_api_or_model_counts_as_a_switch() {
 	assert!(switched_model(&mut last, &settings("a", "n", false)));
 	assert!(switched_model(&mut last, &settings("b", "n", false)));
 	assert!(!switched_model(&mut last, &settings("b", "n", false)));
+}
+
+#[test]
+fn takes_one_reply_without_the_wake_word_after_asking() {
+	let jarvis = Jarvis::new(None);
+	assert_eq!(jarvis.question("Jarvis, fly"), Some("fly"));
+	assert_eq!(jarvis.question("yes it is"), None, "not asked");
+	*jarvis.asked.lock().unwrap() = Some(Instant::now());
+	assert_eq!(jarvis.question("  yes it is "), Some("yes it is"));
+	assert_eq!(
+		jarvis.question("talking to a friend"),
+		None,
+		"one reply only"
+	);
+	*jarvis.asked.lock().unwrap() = Some(Instant::now() - REPLY_WINDOW);
+	assert_eq!(jarvis.question("too late"), None);
 }

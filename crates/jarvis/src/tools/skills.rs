@@ -26,8 +26,8 @@ const SKILLS: [Skill; 8] = [
 	},
 	Skill {
 		name: "game_actions",
-		description: "the user asks to jump, mute or unmute, walk, turn or open the \
-		              quick menu in the game",
+		description: "the user asks to jump, mute or unmute, walk, turn, fly or open \
+		              the quick menu in the game",
 		tools: &["press", "osc_query"],
 		instructions: include_str!("../../assets/skills/game_actions.md"),
 	},

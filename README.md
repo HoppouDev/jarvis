@@ -20,8 +20,11 @@ that start with "Jarvis"; answers are one short, plain spoken sentence.
   here?") and move to one.
 - VRCX's local database, if you use VRCX: friends, bios, where friends were
   and whom you met, answered without VRChat requests.
-- In-game actions over OSC: jump, mute or unmute, walk, turn, open the quick
+- In-game actions over OSC: jump, mute or unmute, walk, turn, GoGoLoco
+  flight (once you say a face or personal mirror is open), open the quick
   menu.
+- Jarvis can ask you a question back when it needs your answer; your next
+  sentence is the reply, without "Jarvis".
 - "Jarvis, inflate" and "Jarvis, deflate" change avatar height by 1 m, through
   the `resize_avatar` skill and the height tools.
 - Memory with rig-memory: conversations are kept between runs and summarized

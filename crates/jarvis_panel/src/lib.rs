@@ -179,6 +179,13 @@ impl Asker {
 		self.ctx.request_repaint();
 	}
 
+	/// The question for Jarvis in a finished sentence: after the wake word, or the
+	/// whole sentence as the reply when Jarvis just asked the user something
+	/// ([`Jarvis::question`]). Use it instead of `jarvis::question`.
+	pub fn question<'a>(&self, text: &'a str) -> Option<&'a str> {
+		self.jarvis.question(text)
+	}
+
 	/// The panel's settings as last drawn, such as whether screenshots are on.
 	pub fn settings(&self) -> Settings {
 		self.settings
@@ -1432,7 +1439,7 @@ fn tool_line(ui: &mut egui::Ui, text: &str, open: Option<bool>) -> egui::Respons
 		"screenshot" => Lucide::ScanEye,
 		// "resize" lines are saved size commands from before the skill.
 		"get_height" | "set_height" | "resize" => Lucide::MoveVertical,
-		"press" => Lucide::Gamepad2,
+		"press" | "gogoloco_flight" => Lucide::Gamepad2,
 		name if name.starts_with("osc_") => Lucide::Radio,
 		name if name.starts_with("vrchat_") => Lucide::Users,
 		"friend_request" | "invite" | "request_invite" | "join" | "create_instance"

@@ -23,6 +23,8 @@ library; keep developer notes here and in each crate's `AGENTS.md`.
   the panel's channels, tagged with the chat at asking time. The answer also
   goes to the host's callback. It never waits for the panel to be drawn, as
   the host window may be minimized while its user is in VR.
+  Hosts find questions with `Asker::question(text)` rather than
+  `jarvis::question`, so a reply to `ask_user` needs no wake word.
   `Asker::ask_with_speech` also reports committed final-answer sentences for
   early synthesis. Plain-text providers still use the final callback; hosts
   must avoid speaking that complete reply again after sentence callbacks.

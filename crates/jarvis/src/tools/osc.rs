@@ -1,4 +1,5 @@
-//! `osc_query`, `osc_send`, `get_height`, `set_height` and `press`: VRChat over the host's OSC connection.
+//! `osc_query`, `osc_send`, `get_height`, `set_height`, `press` and
+//! `gogoloco_flight`: VRChat over the host's OSC connection.
 
 use std::time::Duration;
 
@@ -13,6 +14,10 @@ pub(super) const OSC_SEND_TOOL: &str = "osc_send";
 pub(super) const SET_HEIGHT_TOOL: &str = "set_height";
 pub(super) const GET_HEIGHT_TOOL: &str = "get_height";
 pub(super) const PRESS_TOOL: &str = "press";
+pub(super) const FLIGHT_TOOL: &str = "gogoloco_flight";
+
+/// GoGoLoco's flight: 1 flies, 0 lands.
+const FLIGHT: &str = "/avatar/parameters/Go/Float";
 
 /// VRChat's OSC input buttons Jarvis may press (`/input/<name>`, 1 to press, 0 to
 /// release). Not the panic button (Safe Mode) or the hand actions.
@@ -34,7 +39,7 @@ const BUTTONS: [&str; 12] = [
 /// The longest hold, within the tool's 20 s timeout.
 const MOST_SECONDS: f64 = 5.0;
 
-pub(super) fn osc_tools() -> [ToolDefinition; 5] {
+pub(super) fn osc_tools() -> [ToolDefinition; 6] {
 	let name = |name| ToolName::new(name).expect("non-empty tool name");
 	[
 		ToolDefinition::new(
@@ -91,6 +96,22 @@ pub(super) fn osc_tools() -> [ToolDefinition; 5] {
 					"seconds": {"type": "number"}
 				},
 				"required": ["button"],
+				"additionalProperties": false
+			}),
+		),
+		ToolDefinition::new(
+			name(FLIGHT_TOOL),
+			"Turn GoGoLoco flight on or off on the user's avatar. It only works while \
+			 the user has VRChat's face mirror or personal mirror open, which Jarvis \
+			 can't see: first ask_user whether one is open (or to open one), and pass \
+			 mirror_open true only after they say yes in this conversation.",
+			serde_json::json!({
+				"type": "object",
+				"properties": {
+					"on": {"type": "boolean"},
+					"mirror_open": {"type": "boolean", "description": "The user said their face or personal mirror is open"}
+				},
+				"required": ["on", "mirror_open"],
 				"additionalProperties": false
 			}),
 		),
@@ -176,6 +197,37 @@ pub(super) async fn press(osc: &dyn Osc, arguments: &Map<String, Value>) -> Stri
 		Ok(()) => format!("Pressed {button} for {seconds:.1} s."),
 		Err(error) => format!("Could not release {button}: {error}"),
 	}
+}
+
+/// `gogoloco_flight`: `Go/Float` 1 or 0, once the user said a mirror is open.
+pub(super) async fn flight(osc: &dyn Osc, arguments: &Map<String, Value>) -> String {
+	let Some(on) = arguments.get("on").and_then(Value::as_bool) else {
+		return "Missing on.".to_owned();
+	};
+	if arguments.get("mirror_open").and_then(Value::as_bool) != Some(true) {
+		return "Not toggled: GoGoLoco flight needs VRChat's face or personal mirror \
+		        open. Ask the user with ask_user to open one, then call again with \
+		        mirror_open true."
+			.to_owned();
+	}
+	let listing = match osc.query("/avatar/parameters").await {
+		Ok(listing) => listing,
+		Err(error) => return format!("Could not read: {error}"),
+	};
+	if listed(&listing, FLIGHT).is_none() {
+		return "Could not toggle: this avatar has no GoGoLoco flight (Go/Float).".to_owned();
+	}
+	let value = if on { 1.0 } else { 0.0 };
+	if let Err(error) = osc.send(FLIGHT, OscValue::Float(value)).await {
+		return format!("Could not send: {error}");
+	}
+	// As `send`: VRChat updates OSCQuery a moment later.
+	tokio::time::sleep(Duration::from_millis(800)).await;
+	let now = osc.query(FLIGHT).await.unwrap_or_default();
+	format!(
+		"Set Go/Float to {value} (flight {}). VRChat now reports: {now}",
+		if on { "on" } else { "off" }
+	)
 }
 
 /// `get_height`: the avatar's eye height and the world's limits.
@@ -331,12 +383,12 @@ fn heights_stay_within_the_world_limits() {
 /// Records what is sent, for tests; never a live VRChat.
 #[cfg(test)]
 #[derive(Default)]
-struct FakeOsc(std::sync::Mutex<Vec<(String, OscValue)>>);
+struct FakeOsc(std::sync::Mutex<Vec<(String, OscValue)>>, String);
 
 #[cfg(test)]
 impl Osc for FakeOsc {
 	fn query<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<String, String>> {
-		Box::pin(async { Ok(String::new()) })
+		Box::pin(async { Ok(self.1.clone()) })
 	}
 
 	fn send<'a>(
@@ -365,5 +417,31 @@ fn presses_and_releases_only_listed_buttons() {
 			("/input/Jump".to_owned(), OscValue::Int(1)),
 			("/input/Jump".to_owned(), OscValue::Int(0)),
 		]
+	);
+}
+
+#[test]
+fn flies_only_once_the_mirror_is_open() {
+	let osc = FakeOsc(
+		Default::default(),
+		"/avatar/parameters/Go/Float f = [0]".to_owned(),
+	);
+	let runtime = crate::runtime().unwrap();
+	let fly = |arguments: Value| runtime.block_on(flight(&osc, arguments.as_object().unwrap()));
+	assert!(fly(serde_json::json!({"on": true, "mirror_open": false})).starts_with("Not toggled"));
+	assert!(osc.0.lock().unwrap().is_empty());
+	assert!(
+		fly(serde_json::json!({"on": true, "mirror_open": true})).starts_with("Set Go/Float to 1")
+	);
+	assert_eq!(
+		*osc.0.lock().unwrap(),
+		[(FLIGHT.to_owned(), OscValue::Float(1.0))]
+	);
+	let without = FakeOsc::default();
+	let arguments = serde_json::json!({"on": true, "mirror_open": true});
+	assert!(
+		runtime
+			.block_on(flight(&without, arguments.as_object().unwrap()))
+			.contains("no GoGoLoco flight")
 	);
 }

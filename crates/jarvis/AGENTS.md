@@ -162,9 +162,21 @@ Behaviour:
   `VF_…`/`VF<n>_` version markers) from `osc_query` listings and refuses it in
   `osc_send`; changing tracking control can disable head, hand or foot tracking.
   Avatar features such as `VF107_Accessories/Pentagram/Enabled` stay usable.
-- No GoGoLoco flight recipe: `Go/Mirror` true plus `Go/Float` 1 was accepted
-  and held by VRChat but did not fly (tested live). VRChat accepting a value is
-  not proof of an effect, so `osc_send` tells the model to report what it set.
+- `gogoloco_flight` (OSC tools) sets `Go/Float` to 1 (fly) or 0 (land) after
+  checking the avatar has it, and reports what VRChat then holds. GoGoLoco
+  only flies while VRChat's face or personal mirror is open, which OSC can't
+  open or see: earlier `Go/Mirror` true plus `Go/Float` 1 was accepted but
+  didn't fly (tested live, no mirror). So the tool refuses unless
+  `mirror_open` is true, and tells the model to `ask_user` first. Not yet
+  checked live with a mirror open. VRChat accepting a value is not proof of
+  an effect, so `osc_send` tells the model to report what it set.
+- `ask_user` is always offered: the model asks one spoken question and the
+  turn ends with it as the answer (`Turn::asks`). For `REPLY_WINDOW` (60 s)
+  `Jarvis::question(text)` (the panel's `Asker::question`) takes the next
+  finished sentence whole, without the wake word, as the reply, once; any new
+  question ends the wait. The question and reply reach memory like any
+  exchange, so the model sees what it asked. `PREAMBLE` allows it only when
+  the model can't go on without the user.
 - `plain()` runs on every final reply: markdown links keep their label,
   citations (`[1]`), bare URLs, markdown symbols, list markers and emoji go,
   and lines join into one paragraph. Prompting alone does not stop search
