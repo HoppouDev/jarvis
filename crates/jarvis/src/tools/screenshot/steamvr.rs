@@ -19,6 +19,11 @@ const VRCHAT: &str = "steam.app.438100";
 /// The preview SteamVR's compositor saves of what the user sees in VRChat. Blocks
 /// for up to a few seconds while it is written.
 pub(crate) fn screenshot() -> Result<image::RgbaImage, String> {
+	// xrizer's compositor stubs (GetCurrentSceneFocusProcess) panic, and the panic
+	// later aborts the host when it shuts OpenVR down.
+	if !native_steamvr() {
+		return Err("SteamVR's compositor isn't running (xrizer or no runtime).".to_owned());
+	}
 	let compositor: &sys::VR_IVRCompositor_FnTable = interface(sys::IVRCompositor_Version)?;
 	let applications: &sys::VR_IVRApplications_FnTable = interface(sys::IVRApplications_Version)?;
 	let screenshots: &sys::VR_IVRScreenshots_FnTable = interface(sys::IVRScreenshots_Version)?;
@@ -104,6 +109,29 @@ fn filename(
 	})
 }
 
+/// Whether the OpenVR runtime is SteamVR itself: xrizer ships no `vrserver`.
+fn native_steamvr() -> bool {
+	unsafe extern "C" {
+		fn VR_GetRuntimePath(buffer: *mut c_char, size: u32, required: *mut u32) -> bool;
+	}
+	let mut buffer = [0 as c_char; 4096];
+	let mut required = 0;
+	// SAFETY: OpenVR writes at most `buffer.len()` bytes, NUL-terminated.
+	if !unsafe { VR_GetRuntimePath(buffer.as_mut_ptr(), buffer.len() as u32, &mut required) } {
+		return false;
+	}
+	// SAFETY: written and NUL-terminated above.
+	let path = unsafe { CStr::from_ptr(buffer.as_ptr()) }
+		.to_string_lossy()
+		.into_owned();
+	let server = if cfg!(windows) {
+		"bin/win64/vrserver.exe"
+	} else {
+		"bin/linux64/vrserver"
+	};
+	Path::new(&path).join(server).is_file()
+}
+
 /// The SteamVR application key of `process`, such as VRChat's.
 fn app_key(applications: &sys::VR_IVRApplications_FnTable, process: u32) -> Option<String> {
 	let get = applications.GetApplicationKeyByProcessId?;
@@ -141,5 +169,5 @@ fn interface<T>(version: &[u8]) -> Result<&'static T, String> {
 fn reports_no_connection_without_steamvr() {
 	// No SteamVR connection in tests: it must say so, not crash or connect.
 	let error = screenshot().unwrap_err();
-	assert!(error.starts_with("SteamVR isn't connected"), "{error}");
+	assert!(error.starts_with("SteamVR"), "{error}");
 }
