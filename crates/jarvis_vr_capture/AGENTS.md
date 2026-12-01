@@ -41,7 +41,11 @@ file protocol and install helpers.
   `uninstall()` delete `poibox_vr_capture.json`, the manifest from when the
   layer lived in poibox, so apps never load two copies. On-disk folders keep
   poibox's names (first host), so existing installs and keys carry over. Apps
-  load the layer at `xrCreateInstance`, so VRChat must restart. Steam's
+  load the layer at `xrCreateInstance`, so VRChat must restart. A sandbox that
+  hides the home folder (the user's bubblewrap `vrwrapper`) must bind
+  `~/.local/share/openxr` and `~/.local/share/poibox/openxr` read-only and
+  `~/.cache/poibox/vr-capture` writable, or the layer never loads and
+  screenshots fall back to the desktop window. Steam's
   pressure-vessel container shares the home folder and runs VRChat on the host's
   glibc, so a host-built library loads.
 - Protocol in `capture_dir()` (`~/.cache/poibox/vr-capture`): `request()`

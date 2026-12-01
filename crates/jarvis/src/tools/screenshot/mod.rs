@@ -42,12 +42,21 @@ fn screenshot() -> Result<(&'static str, image::RgbaImage), String> {
 	// VRChat on SteamVR's OpenVR never loads the OpenXR layer; SteamVR's own
 	// screenshot shows the view, through the host's SteamVR connection.
 	#[cfg(any(target_os = "linux", windows))]
-	match steamvr::screenshot() {
+	let steamvr = match steamvr::screenshot() {
 		Ok(image) => return Ok(("The user's view in VR through SteamVR, now:", image)),
-		Err(why) => tracing::debug!("No SteamVR screenshot: {why}"),
-	}
+		Err(why) => why,
+	};
+	// Every source's reason, so a VR user isn't told only that the window is missing.
 	#[cfg(any(target_os = "linux", windows))]
-	return Ok(("VRChat's window on the desktop, now:", desktop::capture()?));
+	return desktop::capture()
+		.map(|image| ("VRChat's window on the desktop, now:", image))
+		.map_err(|desktop| {
+			format!(
+				"{desktop} In VR, Jarvis's capture layer hasn't drawn a frame (VRChat must be \
+				 restarted after it is installed, and a sandbox must let it load), and \
+				 SteamVR gave nothing: {steamvr}"
+			)
+		});
 	#[cfg(not(any(target_os = "linux", windows)))]
 	Err("Screenshots work only on Linux and Windows.".to_owned())
 }
